@@ -1,4 +1,4 @@
-//! licheck: an MCP server that checks dependency licences locally.
+//! licheck: an MCP server that checks dependency licenses locally.
 //! Hello-world stage: one tool that proves the full loop works.
 
 use rmcp::{
