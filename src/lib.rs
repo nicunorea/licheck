@@ -2,3 +2,4 @@
 //! this library is not published separately.
 
 pub mod model;
+pub mod readers;

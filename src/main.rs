@@ -27,13 +27,24 @@ pub struct Licheck {
 #[tool_router]
 impl Licheck {
     pub fn new() -> Self {
-        Self { tool_router: Self::tool_router() }
+        Self {
+            tool_router: Self::tool_router(),
+        }
     }
 
     /// Say hello. Used to check that the server is wired up correctly.
     #[tool(name = "hello")]
     async fn hello(&self, Parameters(HelloRequest { name }): Parameters<HelloRequest>) -> String {
-        format!("Hello, {name}! licheck v{} is running.", env!("CARGO_PKG_VERSION"))
+        format!(
+            "Hello, {name}! licheck v{} is running.",
+            env!("CARGO_PKG_VERSION")
+        )
+    }
+}
+
+impl Default for Licheck {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
