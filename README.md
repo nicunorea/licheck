@@ -1,8 +1,8 @@
 # licheck
 
-An MCP server that checks the licences of your project's dependencies, offline.
+An MCP server that checks the licenses of your project's dependencies, offline.
 
-licheck reads licence data from the package caches already on your machine
+licheck reads license data from the package caches already on your machine
 (`~/.cargo/registry`, `~/.nuget/packages`), so your code and dependency list
 never leave it. It ships as a single binary with no Node or Python runtime.
 
@@ -25,7 +25,7 @@ Add this to `claude_desktop_config.json` (quit the app first), using your own pa
 
 ## Disclaimer
 
-licheck reports licence information. It is not legal advice.
+licheck reports license information. It is not legal advice.
 
 ## License
 

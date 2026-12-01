@@ -42,7 +42,7 @@ impl ServerHandler for Licheck {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("licheck", env!("CARGO_PKG_VERSION")))
-            .with_instructions("Checks the licences of a project's dependencies, offline.")
+            .with_instructions("Checks the licenses of a project's dependencies, offline.")
     }
 }
 
