@@ -23,6 +23,12 @@ pub enum DeclaredLicense {
     Missing,
     /// The package is in the lockfile but not downloaded to the local cache.
     NotInCache,
+    /// A path dependency outside the workspace. licheck does not read these
+    /// yet, so its license is unknown.
+    LocalPath,
+    /// The package is in the cache, but its license could not be determined.
+    /// Holds the reason, e.g. "Cargo.toml could not be parsed: ...".
+    Unreadable(String),
 }
 
 /// One package as a reader found it, before any normalizing.

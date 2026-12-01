@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use crate::model::{Ecosystem, RawDependency};
 
+pub mod cargo;
+
 /// Reads one ecosystem's lockfile and local cache and reports what each
 /// package declares about its license.
 pub trait EcosystemReader: Send + Sync {
@@ -35,4 +37,7 @@ pub enum ReadError {
     /// A file was read, but its contents are not what the reader expected.
     #[error("could not parse {}: {message}", .path.display())]
     Parse { path: PathBuf, message: String },
+    /// The project has no lockfile, so its exact dependencies are unknown.
+    #[error("no lockfile at {}; {hint}", .path.display())]
+    MissingLockfile { path: PathBuf, hint: &'static str },
 }
