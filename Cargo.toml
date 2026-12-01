@@ -2,6 +2,10 @@
 name = "licheck"
 version = "0.1.0"
 edition = "2024"
+description = "MCP server that checks dependency licences offline"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/nicunorea/licheck"
+readme = "README.md"
 
 [dependencies]
 rmcp = { version = "3.12.0", features = ["server", "transport-io", "macros"] }
