@@ -61,9 +61,29 @@ impl CargoReader {
         Ok(dirs)
     }
 
-    /// Looks up a git dependency in the cache.
-    fn git_license(&self, _package: &LockedPackage, _url: &str, _commit: &str) -> DeclaredLicense {
-        DeclaredLicense::Unreadable("git lookup not written yet (piece 4)".to_string())
+    /// Every checkout folder `<cargo_home>/git/checkouts/<repo>-<hash>/<short id>/`,
+    /// sorted. If `git/checkouts` doesn't exist, there are none: an empty list,
+    /// not an error.
+    fn git_checkout_dirs(&self) -> Result<Vec<PathBuf>, ReadError> {
+        let root = self.cargo_home.join("git").join("checkouts");
+        let repos = match fs::read_dir(&root) {
+            Ok(repos) => repos,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(source) => return Err(ReadError::Io { path: root, source }),
+        };
+        let mut dirs = Vec::new();
+        for repo in repos.flatten() {
+            let Ok(revisions) = fs::read_dir(repo.path()) else {
+                continue;
+            };
+            for revision in revisions.flatten() {
+                if revision.path().is_dir() {
+                    dirs.push(revision.path());
+                }
+            }
+        }
+        dirs.sort();
+        Ok(dirs)
     }
 }
 
@@ -87,6 +107,7 @@ impl EcosystemReader for CargoReader {
         let lockfile: Lockfile = read_toml(&lock_path)?;
         let own = own_package_names(project)?;
         let registries = self.registry_dirs()?;
+        let checkouts = self.git_checkout_dirs()?;
 
         let mut deps = Vec::new();
         for package in lockfile.package {
@@ -94,7 +115,7 @@ impl EcosystemReader for CargoReader {
                 Source::Local if own.contains(&package.name) => continue,
                 Source::Local => DeclaredLicense::LocalPath,
                 Source::Registry => registry_license(&registries, &package),
-                Source::Git { url, commit } => self.git_license(&package, &url, &commit),
+                Source::Git { url, commit } => git_license(&checkouts, &package, &url, &commit),
                 Source::Unknown(raw) => {
                     DeclaredLicense::Unreadable(format!("unknown source kind in Cargo.lock: {raw}"))
                 }
@@ -182,22 +203,224 @@ fn registry_license(registry_dirs: &[PathBuf], package: &LockedPackage) -> Decla
             copies.len()
         ));
     }
-    declared_from_fields(package_dir, fields)
+    declared_from(
+        fields.license.as_deref(),
+        fields.license_file.as_deref(),
+        package_dir,
+    )
 }
 
 /// Turns `license` / `license-file` into a `DeclaredLicense`. If both are set,
-/// `license` wins. An empty value counts as not set.
-fn declared_from_fields(package_dir: &Path, fields: &LicenseFields) -> DeclaredLicense {
-    let license = fields.license.as_deref().filter(|l| !l.trim().is_empty());
-    let license_file = fields
-        .license_file
-        .as_deref()
-        .filter(|f| !f.trim().is_empty());
+/// `license` wins. An empty value counts as not set. `file_base` is the folder
+/// the license file path is relative to.
+fn declared_from(
+    license: Option<&str>,
+    license_file: Option<&str>,
+    file_base: &Path,
+) -> DeclaredLicense {
+    let license = license.filter(|l| !l.trim().is_empty());
+    let license_file = license_file.filter(|f| !f.trim().is_empty());
     match (license, license_file) {
         (Some(expression), _) => DeclaredLicense::Expression(expression.to_string()),
-        (None, Some(file)) => DeclaredLicense::File(package_dir.join(file)),
+        (None, Some(file)) => DeclaredLicense::File(file_base.join(file)),
         (None, None) => DeclaredLicense::Missing,
     }
+}
+
+/// Finds a git package in its checkout and turns its license fields into a
+/// `DeclaredLicense`, following `license.workspace = true` to the workspace root.
+fn git_license(
+    checkouts: &[PathBuf],
+    package: &LockedPackage,
+    url: &str,
+    commit: &str,
+) -> DeclaredLicense {
+    // A checkout folder is named after the start of the commit ID (7+ characters).
+    // Without `.cargo-ok`, Cargo didn't finish the checkout, so it doesn't count.
+    let matching: Vec<&PathBuf> = checkouts
+        .iter()
+        .filter(|dir| {
+            dir.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|short| short.len() >= 7 && commit.starts_with(short))
+                && dir.join(".cargo-ok").is_file()
+        })
+        .collect();
+    if matching.is_empty() {
+        return DeclaredLicense::NotInCache;
+    }
+
+    let mut results = Vec::new();
+    for checkout in matching {
+        let mut manifests = Vec::new();
+        find_manifests(checkout, &mut manifests);
+        for manifest_path in manifests {
+            let Ok(manifest) = read_toml::<GitManifest>(&manifest_path) else {
+                continue;
+            };
+            let Some(found) = manifest.package else {
+                continue;
+            };
+            if found.name != package.name {
+                continue;
+            }
+            let crate_dir = manifest_path.parent().unwrap_or(checkout);
+            results.push(git_declared(&found, crate_dir, checkout));
+        }
+    }
+
+    match results.as_slice() {
+        [] => DeclaredLicense::Unreadable(format!(
+            "no readable crate named {} in the checkout of {url} at {commit}",
+            package.name
+        )),
+        [first, rest @ ..] if rest.iter().all(|other| other == first) => first.clone(),
+        _ => DeclaredLicense::Unreadable(format!(
+            "{} crates named {} in the checkout of {url}, with different license fields",
+            results.len(),
+            package.name
+        )),
+    }
+}
+
+/// Every `Cargo.toml` under `dir`. Skips hidden folders (such as `.git`),
+/// `target`, and symbolic links, so the search never leaves the checkout.
+fn find_manifests(dir: &Path, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        // `file_type` does not follow symbolic links: a link is neither a
+        // plain folder nor a plain file here, so it is skipped.
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if file_type.is_dir() {
+            if !name.starts_with('.') && name != "target" {
+                find_manifests(&entry.path(), found);
+            }
+        } else if file_type.is_file() && name == "Cargo.toml" {
+            found.push(entry.path());
+        }
+    }
+}
+
+/// Resolves a git crate's license fields, taking inherited values from the
+/// workspace root, then applies the same rules as for registry packages.
+fn git_declared(package: &GitPackage, crate_dir: &Path, checkout: &Path) -> DeclaredLicense {
+    let root = workspace_root(crate_dir, checkout);
+
+    let license = match &package.license {
+        None => None,
+        Some(MaybeInherited::Value(value)) => Some(value.clone()),
+        Some(MaybeInherited::Inherited { workspace: true }) => {
+            match root.as_ref().and_then(|root| root.license.clone()) {
+                Some(value) => Some(value),
+                None => {
+                    return DeclaredLicense::Unreadable(
+                        "license.workspace = true, but no workspace root with a license was found"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        Some(MaybeInherited::Inherited { workspace: false }) => {
+            return DeclaredLicense::Unreadable("license has workspace = false".to_string());
+        }
+    };
+
+    let (license_file, file_base) = match &package.license_file {
+        None => (None, crate_dir.to_path_buf()),
+        Some(MaybeInherited::Value(file)) => (Some(file.clone()), crate_dir.to_path_buf()),
+        Some(MaybeInherited::Inherited { workspace: true }) => match &root {
+            Some(WorkspaceRoot {
+                dir,
+                license_file: Some(file),
+                ..
+            }) => (Some(file.clone()), dir.clone()),
+            _ => {
+                return DeclaredLicense::Unreadable(
+                    "license-file.workspace = true, but no workspace root with a license-file was found"
+                        .to_string(),
+                );
+            }
+        },
+        Some(MaybeInherited::Inherited { workspace: false }) => {
+            return DeclaredLicense::Unreadable("license-file has workspace = false".to_string());
+        }
+    };
+
+    declared_from(license.as_deref(), license_file.as_deref(), &file_base)
+}
+
+/// The values a workspace root shares through `[workspace.package]`.
+struct WorkspaceRoot {
+    dir: PathBuf,
+    license: Option<String>,
+    license_file: Option<String>,
+}
+
+/// The nearest `Cargo.toml` with a `[workspace]` table, starting at `crate_dir`
+/// and walking up, but never above `checkout`.
+fn workspace_root(crate_dir: &Path, checkout: &Path) -> Option<WorkspaceRoot> {
+    let mut dir = crate_dir;
+    loop {
+        if let Ok(GitManifest {
+            workspace: Some(workspace),
+            ..
+        }) = read_toml::<GitManifest>(&dir.join("Cargo.toml"))
+        {
+            let shared = workspace.package.unwrap_or_default();
+            return Some(WorkspaceRoot {
+                dir: dir.to_path_buf(),
+                license: shared.license,
+                license_file: shared.license_file,
+            });
+        }
+        if dir == checkout {
+            return None;
+        }
+        dir = dir.parent()?;
+    }
+}
+
+/// A license field in a `Cargo.toml` that Cargo has not normalized: either a
+/// value, or `{ workspace = true }` meaning "use the workspace root's value".
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum MaybeInherited {
+    Value(String),
+    Inherited { workspace: bool },
+}
+
+/// The parts of a `Cargo.toml` in a git checkout that licheck needs.
+#[derive(Debug, Deserialize)]
+struct GitManifest {
+    package: Option<GitPackage>,
+    workspace: Option<GitWorkspace>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitPackage {
+    name: String,
+    license: Option<MaybeInherited>,
+    #[serde(rename = "license-file")]
+    license_file: Option<MaybeInherited>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitWorkspace {
+    package: Option<WorkspacePackage>,
+}
+
+/// `[workspace.package]`: values member crates can inherit.
+#[derive(Debug, Default, Deserialize)]
+struct WorkspacePackage {
+    license: Option<String>,
+    #[serde(rename = "license-file")]
+    license_file: Option<String>,
 }
 
 /// The parts of a cached package's `Cargo.toml` that carry its license.
