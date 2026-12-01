@@ -1,0 +1,16 @@
+[package]
+name = "fx-ws-root"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+members = ["crates/*", "tools/cli", "extras/**"]
+exclude = ["crates/excluded"]
+
+[dependencies]
+fx-expression = "1.0.0"
+fx-shared = { path = "../fx-shared" }
+fx-ws-a = { path = "crates/a" }
+fx-ws-cli = { path = "tools/cli" }
+fx-ws-excluded = { path = "crates/excluded" }
+fx-ws-extra = { path = "extras/deep/extra" }

@@ -1,0 +1,7 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+repository = "https://example.com/fx-norootlic"
+edition = "2024"

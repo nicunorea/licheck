@@ -1,0 +1,17 @@
+[package]
+name = "fx-registry-project"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+fx-both = "1.0.0"
+fx-conflict = "1.0.0"
+fx-corrupt = "1.0.0"
+fx-deprecated = "1.0.0"
+fx-empty = "1.0.0"
+fx-expression = "1.0.0"
+fx-file-only = "1.0.0"
+fx-missing = "1.0.0"
+fx-not-cached = "1.0.0"
+fx-same-twice = "1.0.0"
+fx-slash = "1.0.0"

@@ -492,13 +492,13 @@ fn own_package_names(project: &Path) -> Result<HashSet<String>, ReadError> {
 /// and one `*` in the last part, e.g. "crates/*" or "crates/lib-*". Any other
 /// pattern finds nothing, so those packages are reported, not hidden.
 fn expand_member(project: &Path, pattern: &str) -> Vec<PathBuf> {
+    if !pattern.contains('*') {
+        return vec![project.join(pattern)];
+    }
     let (parent, last) = match pattern.rsplit_once('/') {
         Some((parent, last)) => (parent, last),
         None => ("", pattern),
     };
-    if !last.contains('*') {
-        return vec![project.join(pattern)];
-    }
     let Some((prefix, suffix)) = last.split_once('*') else {
         return Vec::new();
     };
@@ -534,4 +534,108 @@ fn read_toml<T: DeserializeOwned>(path: &Path) -> Result<T, ReadError> {
         path: path.to_path_buf(),
         message: error.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_no_source_is_local() {
+        assert_eq!(classify(None), Source::Local);
+    }
+
+    #[test]
+    fn classify_registries() {
+        assert_eq!(
+            classify(Some(
+                "registry+https://github.com/rust-lang/crates.io-index"
+            )),
+            Source::Registry
+        );
+        assert_eq!(
+            classify(Some("sparse+https://example.com/index/")),
+            Source::Registry
+        );
+    }
+
+    #[test]
+    fn classify_git_keeps_query_in_url_and_splits_commit() {
+        assert_eq!(
+            classify(Some("git+https://example.com/repo?branch=main#abc1234def")),
+            Source::Git {
+                url: "https://example.com/repo?branch=main".to_string(),
+                commit: "abc1234def".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn classify_git_without_commit_is_unknown() {
+        assert_eq!(
+            classify(Some("git+https://example.com/repo")),
+            Source::Unknown("git+https://example.com/repo".to_string())
+        );
+    }
+
+    #[test]
+    fn classify_other_prefix_is_unknown() {
+        assert_eq!(
+            classify(Some("svn+https://example.com/x")),
+            Source::Unknown("svn+https://example.com/x".to_string())
+        );
+    }
+
+    /// The workspace fixture project, which has `crates/{a,b,excluded}`,
+    /// `tools/cli` and `extras/deep/extra`.
+    fn workspace_fixture() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cargo/projects/workspace")
+    }
+
+    /// `expand_member` results as folder names relative to the project, sorted.
+    fn expand(pattern: &str) -> Vec<String> {
+        let project = workspace_fixture();
+        let mut dirs: Vec<String> = expand_member(&project, pattern)
+            .iter()
+            .map(|dir| {
+                dir.strip_prefix(&project)
+                    .expect("result is inside the project")
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        dirs.sort();
+        dirs
+    }
+
+    #[test]
+    fn expand_plain_path_is_returned_as_is() {
+        assert_eq!(expand("tools/cli"), ["tools/cli"]);
+    }
+
+    #[test]
+    fn expand_star_lists_folders() {
+        assert_eq!(
+            expand("crates/*"),
+            ["crates/a", "crates/b", "crates/excluded"]
+        );
+    }
+
+    #[test]
+    fn expand_star_with_prefix_and_suffix() {
+        assert_eq!(expand("crates/ex*ed"), ["crates/excluded"]);
+        assert_eq!(expand("tools/c*"), ["tools/cli"]);
+    }
+
+    #[test]
+    fn expand_unsupported_patterns_find_nothing() {
+        assert!(expand("extras/**").is_empty());
+        assert!(expand("*/cli").is_empty());
+        assert!(expand("crates/*/*").is_empty());
+    }
+
+    #[test]
+    fn expand_missing_folder_finds_nothing() {
+        assert!(expand("nowhere/*").is_empty());
+    }
 }

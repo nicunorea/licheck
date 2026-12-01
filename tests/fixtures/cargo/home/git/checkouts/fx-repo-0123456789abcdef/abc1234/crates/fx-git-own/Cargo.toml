@@ -1,0 +1,7 @@
+[package]
+name = "fx-git-own"
+version = "0.3.0"
+description = "licheck test fixture: its own license"
+repository.workspace = true
+license = "MIT"
+edition.workspace = true

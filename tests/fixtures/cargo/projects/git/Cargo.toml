@@ -1,0 +1,13 @@
+[package]
+name = "fx-git-project"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+fx-git-absent = { git = "https://example.com/fx-repo" }
+fx-git-file = { git = "https://example.com/fx-repo" }
+fx-git-gone = { git = "https://example.com/fx-repo", branch = "old" }
+fx-git-inherits = { git = "https://example.com/fx-repo" }
+fx-git-orphan = { git = "https://example.com/fx-norootlic", branch = "main" }
+fx-git-own = { git = "https://example.com/fx-repo" }
+fx-git-unfinished = { git = "https://example.com/fx-repo", rev = "def5678" }
