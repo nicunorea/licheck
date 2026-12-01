@@ -328,6 +328,7 @@ dependencies = [
  "rmcp",
  "schemars",
  "serde",
+ "thiserror",
  "tokio",
 ]
 
