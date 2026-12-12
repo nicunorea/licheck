@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "dependencies": {
+    "net10.0": {
+      "fx.shared": {
+        "type": "Direct",
+        "requested": "[2.0.0, )",
+        "resolved": "2.0.0",
+        "contentHash": "0Of957Q5LytOEXBrOyehFbR/YAqBYkwCX5Nx2Vde6KV/5t4cggkAS1nMWAkQJGGM9FULDUJnNILH0XhS62eX7Q=="
+      }
+    }
+  }
+}

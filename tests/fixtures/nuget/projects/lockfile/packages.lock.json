@@ -1,0 +1,73 @@
+{
+  "version": 2,
+  "dependencies": {
+    "net10.0": {
+      "Fx.Expression": {
+        "type": "Direct",
+        "requested": "[1.0.0, )",
+        "resolved": "1.0.0",
+        "contentHash": "26NdFNbpeK2D9g+PfS/dvHDcxYWiuohFwr1TVOUtizx9r8LKJRwEzKiPPcWHB0+zLhWJi+nhUslYsGPewP1Qvw=="
+      },
+      "Fx.File": {
+        "type": "Direct",
+        "requested": "[1.0.0, )",
+        "resolved": "1.0.0",
+        "contentHash": "26NdFNbpeK2D9g+PfS/dvHDcxYWiuohFwr1TVOUtizx9r8LKJRwEzKiPPcWHB0+zLhWJi+nhUslYsGPewP1Qvw=="
+      },
+      "Fx.UrlOnly": {
+        "type": "Transitive",
+        "resolved": "1.0.0",
+        "contentHash": "l3kSXyG2TLLGLpSGr3LmkSvHxP4pRtdYFaVcSX3YRCNcLQkFQ86opp09Pv9D1byxEGpI0OCa3vlxAmXmu+FEYg=="
+      },
+      "Fx.Missing": {
+        "type": "Transitive",
+        "resolved": "1.0.0",
+        "contentHash": "l3kSXyG2TLLGLpSGr3LmkSvHxP4pRtdYFaVcSX3YRCNcLQkFQ86opp09Pv9D1byxEGpI0OCa3vlxAmXmu+FEYg=="
+      },
+      "Fx.NotCached": {
+        "type": "Transitive",
+        "resolved": "1.0.0",
+        "contentHash": "l3kSXyG2TLLGLpSGr3LmkSvHxP4pRtdYFaVcSX3YRCNcLQkFQ86opp09Pv9D1byxEGpI0OCa3vlxAmXmu+FEYg=="
+      },
+      "Fx.Unfinished": {
+        "type": "Transitive",
+        "resolved": "1.0.0",
+        "contentHash": "l3kSXyG2TLLGLpSGr3LmkSvHxP4pRtdYFaVcSX3YRCNcLQkFQ86opp09Pv9D1byxEGpI0OCa3vlxAmXmu+FEYg=="
+      },
+      "Fx.NoNuspec": {
+        "type": "Transitive",
+        "resolved": "1.0.0",
+        "contentHash": "l3kSXyG2TLLGLpSGr3LmkSvHxP4pRtdYFaVcSX3YRCNcLQkFQ86opp09Pv9D1byxEGpI0OCa3vlxAmXmu+FEYg=="
+      },
+      "Fx.Laughs": {
+        "type": "Transitive",
+        "resolved": "1.0.0",
+        "contentHash": "l3kSXyG2TLLGLpSGr3LmkSvHxP4pRtdYFaVcSX3YRCNcLQkFQ86opp09Pv9D1byxEGpI0OCa3vlxAmXmu+FEYg=="
+      },
+      "Fx.WrongId": {
+        "type": "Transitive",
+        "resolved": "1.0.0",
+        "contentHash": "l3kSXyG2TLLGLpSGr3LmkSvHxP4pRtdYFaVcSX3YRCNcLQkFQ86opp09Pv9D1byxEGpI0OCa3vlxAmXmu+FEYg=="
+      },
+      "Fx.ShortVersion": {
+        "type": "CentralTransitive",
+        "requested": "[1.0.0, )",
+        "resolved": "1.0.0",
+        "contentHash": "2MRbWFbHCGzyoTAxZALMNTKXYH+8d+kSBbe9z0J8FuTMjuT/Al04fpcU41S69C9pNJwE9YtQsdokxqCoIHebSg=="
+      },
+      "Fx.Escape": {
+        "type": "Transitive",
+        "resolved": "1.0.0",
+        "contentHash": "l3kSXyG2TLLGLpSGr3LmkSvHxP4pRtdYFaVcSX3YRCNcLQkFQ86opp09Pv9D1byxEGpI0OCa3vlxAmXmu+FEYg=="
+      },
+      "Fx.OddType": {
+        "type": "Transitive",
+        "resolved": "1.0.0",
+        "contentHash": "l3kSXyG2TLLGLpSGr3LmkSvHxP4pRtdYFaVcSX3YRCNcLQkFQ86opp09Pv9D1byxEGpI0OCa3vlxAmXmu+FEYg=="
+      },
+      "fx.lib": {
+        "type": "Project"
+      }
+    }
+  }
+}

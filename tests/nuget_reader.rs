@@ -1,0 +1,270 @@
+//! Tests for the NuGet reader. They use only the hand-made fixtures under
+//! `tests/fixtures/nuget/`, never the real NuGet packages folder.
+
+use std::path::PathBuf;
+
+use licheck::model::{DeclaredLicense, Ecosystem, RawDependency};
+use licheck::readers::nuget::NuGetReader;
+use licheck::readers::{EcosystemReader, ReadError};
+
+/// `tests/fixtures/nuget/`, found from the crate root so tests work from any folder.
+fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/nuget")
+}
+
+/// A reader whose packages folder is the fake one.
+fn reader() -> NuGetReader {
+    NuGetReader::new(fixtures().join("packages"))
+}
+
+fn project(name: &str) -> PathBuf {
+    fixtures().join("projects").join(name)
+}
+
+/// Reads one fixture project; fails the test if the whole read fails.
+fn read_project(name: &str) -> Vec<RawDependency> {
+    reader()
+        .read(&project(name))
+        .expect("fixture project should be readable")
+}
+
+/// The declared license of one package. Fails the test unless the package is
+/// listed exactly once.
+fn declared(deps: &[RawDependency], name: &str) -> DeclaredLicense {
+    let found: Vec<&RawDependency> = deps.iter().filter(|dep| dep.name == name).collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "expected {name} exactly once, found {}",
+        found.len()
+    );
+    found[0].declared.clone()
+}
+
+/// The reason text of an `Unreadable` status. Fails the test for any other status.
+fn unreadable_reason(declared: DeclaredLicense) -> String {
+    match declared {
+        DeclaredLicense::Unreadable(reason) => reason,
+        other => panic!("expected Unreadable, got {other:?}"),
+    }
+}
+
+// --- license fields --------------------------------------------------------
+
+#[test]
+fn expression_wins_over_license_url() {
+    let deps = read_project("lockfile");
+    assert_eq!(
+        declared(&deps, "Fx.Expression"),
+        DeclaredLicense::Expression("MIT OR Apache-2.0".to_string())
+    );
+}
+
+#[test]
+fn license_file_is_inside_the_package_folder() {
+    let deps = read_project("lockfile");
+    assert_eq!(
+        declared(&deps, "Fx.File"),
+        DeclaredLicense::File(fixtures().join("packages/fx.file/1.0.0/docs/LICENSE.txt"))
+    );
+}
+
+#[test]
+fn license_url_only_is_reported_as_written() {
+    let deps = read_project("lockfile");
+    assert_eq!(
+        declared(&deps, "Fx.UrlOnly"),
+        DeclaredLicense::Url("https://example.com/fx-urlonly/LICENSE".to_string())
+    );
+}
+
+#[test]
+fn no_license_information_is_missing() {
+    let deps = read_project("lockfile");
+    assert_eq!(declared(&deps, "Fx.Missing"), DeclaredLicense::Missing);
+}
+
+#[test]
+fn short_version_in_nuspec_still_matches() {
+    // The nuspec says 1.0; NuGet's folder and the lock file say 1.0.0.
+    let deps = read_project("lockfile");
+    assert_eq!(
+        declared(&deps, "Fx.ShortVersion"),
+        DeclaredLicense::Expression("MIT".to_string())
+    );
+}
+
+// --- not in cache ----------------------------------------------------------
+
+#[test]
+fn package_absent_from_cache_is_not_in_cache() {
+    let deps = read_project("lockfile");
+    assert_eq!(declared(&deps, "Fx.NotCached"), DeclaredLicense::NotInCache);
+}
+
+#[test]
+fn unfinished_extraction_is_not_in_cache() {
+    let deps = read_project("lockfile");
+    assert_eq!(
+        declared(&deps, "Fx.Unfinished"),
+        DeclaredLicense::NotInCache
+    );
+}
+
+#[test]
+fn empty_packages_folder_means_not_in_cache() {
+    let reader = NuGetReader::new(fixtures().join("no-such-packages-folder"));
+    let deps = reader
+        .read(&project("solution"))
+        .expect("a missing packages folder is not an error");
+    for dep in &deps {
+        assert_eq!(dep.declared, DeclaredLicense::NotInCache, "{}", dep.name);
+    }
+}
+
+// --- unreadable ------------------------------------------------------------
+
+#[test]
+fn missing_nuspec_is_unreadable() {
+    let deps = read_project("lockfile");
+    let reason = unreadable_reason(declared(&deps, "Fx.NoNuspec"));
+    assert!(reason.contains("no fx.nonuspec.nuspec"), "reason: {reason}");
+}
+
+#[test]
+fn nuspec_with_dtd_is_unreadable_not_expanded() {
+    let deps = read_project("lockfile");
+    let reason = unreadable_reason(declared(&deps, "Fx.Laughs"));
+    assert!(reason.contains("could not parse"), "reason: {reason}");
+}
+
+#[test]
+fn nuspec_for_another_package_is_unreadable() {
+    let deps = read_project("lockfile");
+    let reason = unreadable_reason(declared(&deps, "Fx.WrongId"));
+    assert!(reason.contains("declares id"), "reason: {reason}");
+}
+
+#[test]
+fn license_file_outside_the_package_is_unreadable() {
+    let deps = read_project("lockfile");
+    let reason = unreadable_reason(declared(&deps, "Fx.Escape"));
+    assert!(
+        reason.contains("leaves the package folder"),
+        "reason: {reason}"
+    );
+}
+
+#[test]
+fn unknown_license_type_is_unreadable() {
+    let deps = read_project("lockfile");
+    let reason = unreadable_reason(declared(&deps, "Fx.OddType"));
+    assert!(reason.contains("unknown license type"), "reason: {reason}");
+}
+
+// --- which file, which packages --------------------------------------------
+
+#[test]
+fn lock_file_wins_over_assets_file_and_project_entries_are_left_out() {
+    let deps = read_project("lockfile");
+    assert!(deps.iter().all(|dep| dep.name != "Fx.AssetsOnly"));
+    assert!(deps.iter().all(|dep| dep.name != "fx.lib"));
+    assert!(deps.iter().all(|dep| dep.ecosystem == Ecosystem::NuGet));
+    // 13 lock file entries minus the project reference.
+    assert_eq!(deps.len(), 12);
+}
+
+#[test]
+fn assets_file_is_used_without_a_lock_file() {
+    let deps = read_project("assets-only");
+    assert_eq!(
+        declared(&deps, "Fx.Expression"),
+        DeclaredLicense::Expression("MIT OR Apache-2.0".to_string())
+    );
+    assert_eq!(declared(&deps, "Fx.Missing"), DeclaredLicense::Missing);
+    assert!(deps.iter().all(|dep| dep.name != "Tool.Lib"));
+    assert_eq!(deps.len(), 2);
+}
+
+// --- solution --------------------------------------------------------------
+
+#[test]
+fn solution_reads_every_framework_and_runtime() {
+    let deps = read_project("solution");
+    assert_eq!(
+        declared(&deps, "Fx.Net8Only"),
+        DeclaredLicense::Expression("Apache-2.0".to_string())
+    );
+    assert_eq!(
+        declared(&deps, "Fx.Runtime.Osx"),
+        DeclaredLicense::NotInCache
+    );
+}
+
+#[test]
+fn package_used_by_two_projects_is_listed_once() {
+    // App spells it "Fx.Shared", Lib "fx.shared". The first spelling seen wins.
+    let deps = read_project("solution");
+    assert_eq!(
+        declared(&deps, "Fx.Shared"),
+        DeclaredLicense::Expression("MIT".to_string())
+    );
+    assert!(deps.iter().all(|dep| dep.name != "fx.shared"));
+    assert_eq!(deps.len(), 3);
+}
+
+#[test]
+fn project_files_in_bin_and_hidden_folders_are_not_read() {
+    // Decoy.csproj and Hidden.csproj have no restore output. If either were
+    // read, the whole read would fail with MissingLockfile.
+    assert!(reader().read(&project("solution")).is_ok());
+}
+
+// --- detect and whole-read errors ------------------------------------------
+
+#[test]
+fn detect_needs_a_project_or_solution_file() {
+    assert!(reader().detect(&project("lockfile")));
+    assert!(reader().detect(&project("solution")));
+    assert!(!reader().detect(&project("solution/src")));
+}
+
+#[test]
+fn unrestored_project_is_an_error() {
+    match reader().read(&project("no-restore")) {
+        Err(ReadError::MissingLockfile { path, hint }) => {
+            assert_eq!(path, project("no-restore").join("packages.lock.json"));
+            assert!(hint.contains("dotnet restore"), "hint: {hint}");
+        }
+        other => panic!("expected MissingLockfile, got {other:?}"),
+    }
+}
+
+#[test]
+fn packages_config_is_unsupported() {
+    match reader().read(&project("packages-config")) {
+        Err(ReadError::Unsupported { path, .. }) => {
+            assert_eq!(path, project("packages-config").join("packages.config"));
+        }
+        other => panic!("expected Unsupported, got {other:?}"),
+    }
+}
+
+#[test]
+fn solution_without_projects_is_an_error() {
+    assert!(reader().detect(&project("no-projects")));
+    match reader().read(&project("no-projects")) {
+        Err(ReadError::NoProjects { path }) => assert_eq!(path, project("no-projects")),
+        other => panic!("expected NoProjects, got {other:?}"),
+    }
+}
+
+#[test]
+fn unknown_lock_file_version_is_an_error() {
+    match reader().read(&project("bad-lock-version")) {
+        Err(ReadError::Parse { message, .. }) => {
+            assert!(message.contains("version 99"), "message: {message}");
+        }
+        other => panic!("expected Parse, got {other:?}"),
+    }
+}

@@ -1,0 +1,33 @@
+{
+  "version": 3,
+  "targets": {
+    "net10.0": {}
+  },
+  "libraries": {
+    "Fx.Expression/1.0.0": {
+      "type": "package",
+      "path": "fx.expression/1.0.0"
+    },
+    "Fx.Missing/1.0.0": {
+      "type": "package",
+      "path": "fx.missing/1.0.0"
+    },
+    "Tool.Lib/1.0.0": {
+      "type": "project",
+      "path": "../Tool.Lib/Tool.Lib.csproj",
+      "msbuildProject": "../Tool.Lib/Tool.Lib.csproj"
+    }
+  },
+  "projectFileDependencyGroups": {
+    "net10.0": []
+  },
+  "packageFolders": {
+    "/home/fixture/.nuget/packages/": {}
+  },
+  "project": {
+    "version": "1.0.0",
+    "restore": {
+      "projectName": "Tool"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2011/08/nuspec.xsd">
+  <metadata>
+    <id>Fx.UrlOnly</id>
+    <version>1.0.0</version>
+    <authors>licheck fixtures</authors>
+    <licenseUrl>https://example.com/fx-urlonly/LICENSE</licenseUrl>
+    <description>licheck test fixture: licenseUrl only, older nuspec namespace</description>
+  </metadata>
+</package>

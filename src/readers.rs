@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::model::{Ecosystem, RawDependency};
 
 pub mod cargo;
+pub mod nuget;
 
 /// Reads one ecosystem's lockfile and local cache and reports what each
 /// package declares about its license.
@@ -43,4 +44,10 @@ pub enum ReadError {
     /// The project has no lockfile, so its exact dependencies are unknown.
     #[error("no lockfile at {}; {hint}", .path.display())]
     MissingLockfile { path: PathBuf, hint: &'static str },
+    /// The project uses a format licheck does not read yet.
+    #[error("{} is not supported: {reason}", .path.display())]
+    Unsupported { path: PathBuf, reason: &'static str },
+    /// The folder looked like a project, but no project files were found in it.
+    #[error("no project files found under {}", .path.display())]
+    NoProjects { path: PathBuf },
 }

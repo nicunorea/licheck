@@ -1,0 +1,485 @@
+//! Reads .NET dependencies from NuGet lock or restore files and the local
+//! NuGet packages folder.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
+
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+use crate::model::{DeclaredLicense, Ecosystem, RawDependency};
+use crate::readers::{EcosystemReader, ReadError};
+
+/// Real `.nuspec` files are a few KB. Larger ones are not read.
+const MAX_NUSPEC_BYTES: u64 = 1024 * 1024;
+
+/// File extensions of the project types NuGet restores.
+const PROJECT_EXTENSIONS: [&str; 3] = ["csproj", "fsproj", "vbproj"];
+
+/// File extensions of solution files.
+const SOLUTION_EXTENSIONS: [&str; 2] = ["sln", "slnx"];
+
+/// Reads a .NET solution's or project's NuGet dependencies and what each one
+/// declares about its license, using only lock or restore files and the local
+/// NuGet packages folder.
+#[derive(Debug, Clone)]
+pub struct NuGetReader {
+    /// NuGet's global packages folder, e.g. `~/.nuget/packages`.
+    packages_root: PathBuf,
+}
+
+impl NuGetReader {
+    /// Creates a reader that looks for packages under `packages_root`.
+    /// Tests pass a fixture folder here; real use passes `default_packages_root()`.
+    pub fn new(packages_root: PathBuf) -> Self {
+        Self { packages_root }
+    }
+
+    /// Where NuGet keeps its packages on this machine: `NUGET_PACKAGES` if
+    /// set, otherwise `~/.nuget/packages`. `None` if neither can be determined.
+    /// A `globalPackagesFolder` setting in `nuget.config` is not read.
+    pub fn default_packages_root() -> Option<PathBuf> {
+        match std::env::var_os("NUGET_PACKAGES") {
+            Some(root) if !root.is_empty() => Some(PathBuf::from(root)),
+            _ => std::env::home_dir().map(|home| home.join(".nuget").join("packages")),
+        }
+    }
+
+    /// Finds one package in the packages folder and turns its `.nuspec` into
+    /// a `DeclaredLicense`.
+    fn package_license(&self, id: &str, version: &str) -> DeclaredLicense {
+        if !is_plain_name(id) || !is_plain_name(version) {
+            return DeclaredLicense::Unreadable(format!(
+                "package id or version is not a plain name: {id} {version}"
+            ));
+        }
+        let id_lower = id.to_lowercase();
+        let package_dir = self
+            .packages_root
+            .join(&id_lower)
+            .join(version.to_lowercase());
+        // NuGet writes `.nupkg.metadata` last. Without it, the package was
+        // never fully extracted, so it doesn't count.
+        if !package_dir.join(".nupkg.metadata").is_file() {
+            return DeclaredLicense::NotInCache;
+        }
+        let nuspec_path = package_dir.join(format!("{id_lower}.nuspec"));
+        match read_limited(&nuspec_path, MAX_NUSPEC_BYTES) {
+            Ok(text) => declared_from_nuspec(&text, id, version, &package_dir),
+            Err(reason) => DeclaredLicense::Unreadable(reason),
+        }
+    }
+}
+
+impl EcosystemReader for NuGetReader {
+    fn ecosystem(&self) -> Ecosystem {
+        Ecosystem::NuGet
+    }
+
+    fn detect(&self, project: &Path) -> bool {
+        let Ok(entries) = fs::read_dir(project) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            path.is_file()
+                && (has_extension(&path, &PROJECT_EXTENSIONS)
+                    || has_extension(&path, &SOLUTION_EXTENSIONS))
+        })
+    }
+
+    fn read(&self, project: &Path) -> Result<Vec<RawDependency>, ReadError> {
+        let mut project_files = Vec::new();
+        find_project_files(project, &mut project_files);
+        if project_files.is_empty() {
+            return Err(ReadError::NoProjects {
+                path: project.to_path_buf(),
+            });
+        }
+        project_files.sort();
+
+        // NuGet ids and versions are case-insensitive. The first spelling seen wins.
+        let mut seen = HashSet::new();
+        let mut deps = Vec::new();
+        for project_file in &project_files {
+            for (id, version) in locked_packages(project_file)? {
+                if !seen.insert((id.to_lowercase(), version.to_lowercase())) {
+                    continue;
+                }
+                let declared = self.package_license(&id, &version);
+                deps.push(RawDependency {
+                    name: id,
+                    version,
+                    ecosystem: Ecosystem::NuGet,
+                    declared,
+                });
+            }
+        }
+        Ok(deps)
+    }
+}
+
+/// Every project file under `dir`. Skips `bin`, `obj`, `node_modules`,
+/// hidden folders and symbolic links.
+fn find_project_files(dir: &Path, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        // `file_type` does not follow symbolic links, so links are skipped.
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if file_type.is_dir() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with('.') && !["bin", "obj", "node_modules"].contains(&name.as_ref()) {
+                find_project_files(&path, found);
+            }
+        } else if file_type.is_file() && has_extension(&path, &PROJECT_EXTENSIONS) {
+            found.push(path);
+        }
+    }
+}
+
+/// True if `path` ends in one of `extensions`, ignoring case.
+fn has_extension(path: &Path, extensions: &[&str]) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| extensions.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+}
+
+/// The `(id, version)` of every package one project depends on, from its
+/// `packages.lock.json`, or else its `obj/project.assets.json`. The project's
+/// own project references are left out.
+fn locked_packages(project_file: &Path) -> Result<Vec<(String, String)>, ReadError> {
+    let dir = project_file.parent().unwrap_or(Path::new("."));
+    let lock_path = dir.join("packages.lock.json");
+    if lock_path.is_file() {
+        return lock_file_packages(&lock_path);
+    }
+    let assets_path = dir.join("obj").join("project.assets.json");
+    if assets_path.is_file() {
+        return assets_file_packages(&assets_path);
+    }
+    let config_path = dir.join("packages.config");
+    if config_path.is_file() {
+        return Err(ReadError::Unsupported {
+            path: config_path,
+            reason: "packages.config projects are not supported yet",
+        });
+    }
+    Err(ReadError::MissingLockfile {
+        path: lock_path,
+        hint: "run `dotnet restore` to create obj/project.assets.json",
+    })
+}
+
+/// `packages.lock.json`: target framework (or "framework/runtime") → package id → entry.
+#[derive(Debug, Deserialize)]
+struct LockFile {
+    version: u32,
+    #[serde(default)]
+    dependencies: BTreeMap<String, BTreeMap<String, LockEntry>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LockEntry {
+    #[serde(rename = "type")]
+    kind: String,
+    resolved: Option<String>,
+}
+
+fn lock_file_packages(path: &Path) -> Result<Vec<(String, String)>, ReadError> {
+    let lock: LockFile = read_json(path)?;
+    if !matches!(lock.version, 1 | 2) {
+        return Err(parse_error(
+            path,
+            format!("unsupported lock file version {}", lock.version),
+        ));
+    }
+    let mut packages = Vec::new();
+    for entries in lock.dependencies.into_values() {
+        for (id, entry) in entries {
+            // "Project" is one of the solution's own projects. Every other
+            // type (Direct, Transitive, CentralTransitive, or one added
+            // later) is a package.
+            if entry.kind.eq_ignore_ascii_case("project") {
+                continue;
+            }
+            let Some(version) = entry.resolved else {
+                return Err(parse_error(path, format!("{id} has no resolved version")));
+            };
+            packages.push((id, version));
+        }
+    }
+    Ok(packages)
+}
+
+/// `obj/project.assets.json`: the parts licheck needs.
+#[derive(Debug, Deserialize)]
+struct AssetsFile {
+    version: u32,
+    #[serde(default)]
+    libraries: BTreeMap<String, AssetsLibrary>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AssetsLibrary {
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+fn assets_file_packages(path: &Path) -> Result<Vec<(String, String)>, ReadError> {
+    let assets: AssetsFile = read_json(path)?;
+    if assets.version != 3 {
+        return Err(parse_error(
+            path,
+            format!("unsupported assets file version {}", assets.version),
+        ));
+    }
+    let mut packages = Vec::new();
+    for (key, library) in assets.libraries {
+        if library.kind.eq_ignore_ascii_case("project") {
+            continue;
+        }
+        let Some((id, version)) = key.rsplit_once('/') else {
+            return Err(parse_error(
+                path,
+                format!("library key without a version: {key}"),
+            ));
+        };
+        packages.push((id.to_string(), version.to_string()));
+    }
+    Ok(packages)
+}
+
+/// True if `name` can be used as one folder name: not empty, not `.` or
+/// `..`, and without path separators. Stops a tampered lock file from
+/// pointing outside the packages folder.
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\'])
+}
+
+/// Reads a text file, refusing files larger than `limit` bytes. The error is
+/// the reason, ready for `DeclaredLicense::Unreadable`.
+fn read_limited(path: &Path, limit: u64) -> Result<String, String> {
+    let file = fs::File::open(path).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => format!("no {} in the package folder", file_name(path)),
+        _ => format!("could not read {}: {error}", path.display()),
+    })?;
+    let mut text = String::new();
+    file.take(limit + 1)
+        .read_to_string(&mut text)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    if text.len() as u64 > limit {
+        return Err(format!("{} is larger than {limit} bytes", file_name(path)));
+    }
+    Ok(text)
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Turns a `.nuspec` into a `DeclaredLicense`. `<license>` wins over
+/// `<licenseUrl>`; empty values count as not set.
+fn declared_from_nuspec(
+    text: &str,
+    id: &str,
+    version: &str,
+    package_dir: &Path,
+) -> DeclaredLicense {
+    // `Document::parse` skips the UTF-8 byte order mark real .nuspec files
+    // start with, and refuses any DTD, so entity tricks such as
+    // "billion laughs" fail here instead of expanding.
+    let doc = match roxmltree::Document::parse(text) {
+        Ok(doc) => doc,
+        Err(error) => {
+            return DeclaredLicense::Unreadable(format!("could not parse the .nuspec: {error}"));
+        }
+    };
+    // Tags are matched by local name only, because nuspec files use several
+    // XML namespace versions.
+    let root = doc.root_element();
+    let Some(metadata) = root
+        .has_tag_name("package")
+        .then(|| child(root, "metadata"))
+        .flatten()
+    else {
+        return DeclaredLicense::Unreadable("the .nuspec has no <package><metadata>".to_string());
+    };
+
+    let declared_id = child_text(metadata, "id");
+    if !declared_id.eq_ignore_ascii_case(id) {
+        return DeclaredLicense::Unreadable(format!(
+            "the .nuspec declares id {declared_id:?}, expected {id}"
+        ));
+    }
+    let declared_version = child_text(metadata, "version");
+    if normalize_version(declared_version) != normalize_version(version) {
+        return DeclaredLicense::Unreadable(format!(
+            "the .nuspec declares version {declared_version:?}, expected {version}"
+        ));
+    }
+
+    if let Some(license) = child(metadata, "license") {
+        let value = license.text().unwrap_or("").trim();
+        if !value.is_empty() {
+            return match license.attribute("type") {
+                Some("expression") => DeclaredLicense::Expression(value.to_string()),
+                Some("file") => match relative_inside(value) {
+                    Some(relative) => DeclaredLicense::File(package_dir.join(relative)),
+                    None => DeclaredLicense::Unreadable(format!(
+                        "license file path leaves the package folder: {value}"
+                    )),
+                },
+                other => DeclaredLicense::Unreadable(format!(
+                    "unknown license type {:?}",
+                    other.unwrap_or("")
+                )),
+            };
+        }
+    }
+    let url = child_text(metadata, "licenseUrl");
+    if !url.is_empty() {
+        return DeclaredLicense::Url(url.to_string());
+    }
+    DeclaredLicense::Missing
+}
+
+/// The first child element of `node` with the local name `name`.
+fn child<'a, 'input>(
+    node: roxmltree::Node<'a, 'input>,
+    name: &str,
+) -> Option<roxmltree::Node<'a, 'input>> {
+    node.children()
+        .find(|child| child.is_element() && child.has_tag_name(name))
+}
+
+/// The trimmed text of the child element `name`, or "" if there is none.
+fn child_text<'a>(node: roxmltree::Node<'a, '_>, name: &str) -> &'a str {
+    child(node, name)
+        .and_then(|child| child.text())
+        .unwrap_or("")
+        .trim()
+}
+
+/// A license file path from a `.nuspec` as a relative path, if it stays
+/// inside the package folder. Backslashes count as separators, because
+/// packages built on Windows may use them.
+fn relative_inside(value: &str) -> Option<PathBuf> {
+    let unified = value.replace('\\', "/");
+    let path = Path::new(&unified);
+    let inside = path
+        .components()
+        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
+    inside.then(|| path.to_path_buf())
+}
+
+/// A NuGet version in the form NuGet uses for folder names, so "1.0",
+/// "1.0.0.0" and "1.00.0+build" all compare equal to "1.0.0". Text that is
+/// not a version is only lowercased, so it can still be compared.
+fn normalize_version(version: &str) -> String {
+    let version = version.trim().to_lowercase();
+    let without_build = version.split('+').next().unwrap_or("");
+    let (release, prerelease) = match without_build.split_once('-') {
+        Some((release, prerelease)) => (release, Some(prerelease)),
+        None => (without_build, None),
+    };
+    let Ok(mut parts) = release
+        .split('.')
+        .map(|part| part.parse::<u64>())
+        .collect::<Result<Vec<u64>, _>>()
+    else {
+        return version;
+    };
+    if parts.is_empty() || parts.len() > 4 {
+        return version;
+    }
+    while parts.len() < 3 {
+        parts.push(0);
+    }
+    if parts.len() == 4 && parts[3] == 0 {
+        parts.pop();
+    }
+    let mut normalized = parts
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(".");
+    if let Some(prerelease) = prerelease {
+        normalized.push('-');
+        normalized.push_str(prerelease);
+    }
+    normalized
+}
+
+/// Reads a JSON file into `T`, turning failures into `ReadError`.
+fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, ReadError> {
+    let text = fs::read_to_string(path).map_err(|source| ReadError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    serde_json::from_str(&text).map_err(|error| parse_error(path, error.to_string()))
+}
+
+fn parse_error(path: &Path, message: String) -> ReadError {
+    ReadError::Parse {
+        path: path.to_path_buf(),
+        message,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_version_matches_nuget_folder_names() {
+        assert_eq!(normalize_version("1.0"), "1.0.0");
+        assert_eq!(normalize_version("1.0.0.0"), "1.0.0");
+        assert_eq!(normalize_version("1.2.3.4"), "1.2.3.4");
+        assert_eq!(normalize_version("01.002.0"), "1.2.0");
+        assert_eq!(normalize_version("1.0.0+build.5"), "1.0.0");
+        assert_eq!(normalize_version("2.0.0-Preview.1"), "2.0.0-preview.1");
+        assert_eq!(normalize_version("not-a-version"), "not-a-version");
+    }
+
+    #[test]
+    fn plain_names_reject_paths() {
+        assert!(is_plain_name("Newtonsoft.Json"));
+        assert!(is_plain_name("13.0.3"));
+        assert!(!is_plain_name(""));
+        assert!(!is_plain_name(".."));
+        assert!(!is_plain_name("../evil"));
+        assert!(!is_plain_name("a\\b"));
+    }
+
+    #[test]
+    fn license_file_paths_must_stay_inside() {
+        assert_eq!(
+            relative_inside("LICENSE.txt"),
+            Some(PathBuf::from("LICENSE.txt"))
+        );
+        assert_eq!(
+            relative_inside("docs\\LICENSE.txt"),
+            Some(PathBuf::from("docs/LICENSE.txt"))
+        );
+        assert_eq!(relative_inside("../LICENSE"), None);
+        assert_eq!(relative_inside("/etc/passwd"), None);
+    }
+
+    #[test]
+    fn read_limited_refuses_large_files() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let reason = read_limited(&path, 10).expect_err("Cargo.toml is over 10 bytes");
+        assert!(reason.contains("larger than 10 bytes"), "reason: {reason}");
+        assert!(read_limited(&path, MAX_NUSPEC_BYTES).is_ok());
+    }
+}

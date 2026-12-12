@@ -1,0 +1,46 @@
+{
+  "version": 2,
+  "dependencies": {
+    "net10.0": {
+      "Fx.Shared": {
+        "type": "Direct",
+        "requested": "[2.0.0, )",
+        "resolved": "2.0.0",
+        "contentHash": "0Of957Q5LytOEXBrOyehFbR/YAqBYkwCX5Nx2Vde6KV/5t4cggkAS1nMWAkQJGGM9FULDUJnNILH0XhS62eX7Q=="
+      },
+      "lib": {
+        "type": "Project",
+        "dependencies": {
+          "Fx.Shared": "[2.0.0, )"
+        }
+      }
+    },
+    "net10.0/osx-arm64": {
+      "Fx.Runtime.Osx": {
+        "type": "Transitive",
+        "resolved": "1.0.0",
+        "contentHash": "l3kSXyG2TLLGLpSGr3LmkSvHxP4pRtdYFaVcSX3YRCNcLQkFQ86opp09Pv9D1byxEGpI0OCa3vlxAmXmu+FEYg=="
+      }
+    },
+    "net8.0": {
+      "Fx.Net8Only": {
+        "type": "Direct",
+        "requested": "[1.0.0, )",
+        "resolved": "1.0.0",
+        "contentHash": "26NdFNbpeK2D9g+PfS/dvHDcxYWiuohFwr1TVOUtizx9r8LKJRwEzKiPPcWHB0+zLhWJi+nhUslYsGPewP1Qvw=="
+      },
+      "Fx.Shared": {
+        "type": "Direct",
+        "requested": "[2.0.0, )",
+        "resolved": "2.0.0",
+        "contentHash": "0Of957Q5LytOEXBrOyehFbR/YAqBYkwCX5Nx2Vde6KV/5t4cggkAS1nMWAkQJGGM9FULDUJnNILH0XhS62eX7Q=="
+      },
+      "lib": {
+        "type": "Project",
+        "dependencies": {
+          "Fx.Shared": "[2.0.0, )"
+        }
+      }
+    }
+  }
+}
