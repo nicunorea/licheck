@@ -1,0 +1,8 @@
+# licheck's own license policy: the licenses its dependencies use today,
+# and nothing more. A dependency under any other license goes to review.
+#
+# Unicode-3.0 is the Unicode data license, used by unicode-ident and
+# unicode-normalization alongside MIT OR Apache-2.0.
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "Unicode-3.0"]

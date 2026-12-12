@@ -55,3 +55,12 @@ jobs:
       # run shows all failures.
       - name: Test
         run: cargo test --locked --no-fail-fast
+
+      # licheck checks its own dependencies against its licheck.toml, with
+      # the real Cargo cache of this runner. CI downloads the crates first;
+      # licheck itself never touches the network.
+      - name: Download dependencies for the license check
+        run: cargo fetch --locked
+
+      - name: Check licheck's own licenses
+        run: cargo run --locked --example check_project -- .

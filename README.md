@@ -190,6 +190,13 @@ makes no network calls. Expect some "not in cache" lines until you run
 Tests use hand-made fixtures under `tests/fixtures/`, never your real package
 caches.
 
+licheck checks its own dependencies too: its [`licheck.toml`](licheck.toml)
+allows exactly the licenses they use today, and CI runs
+
+    cargo run --example check_project -- .
+
+which prints the full report and fails unless every package passes.
+
 ## Disclaimer
 
 licheck reports license information. It is not legal advice.
