@@ -5,7 +5,7 @@
 //! The top line, `outcome`, is what people and AI clients act on, so it can
 //! only say "pass" when every package was checked and passed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -53,6 +53,9 @@ pub struct Report {
     pub needs_decision: Vec<PackageResult>,
     /// The license could not be determined, e.g. not downloaded.
     pub could_not_check: Vec<PackageResult>,
+    /// What to do next about packages that could not be checked, one per
+    /// ecosystem. Hints never change the outcome.
+    pub hints: Vec<Hint>,
     pub passed: PassedSummary,
     /// SPDX expressions found and how many packages declare each. Filled
     /// only when there is no policy, as a starting point for writing one.
@@ -81,6 +84,13 @@ pub enum Outcome {
 pub struct EcosystemSummary {
     pub ecosystem: Ecosystem,
     pub packages: usize,
+}
+
+/// A suggested next step for one ecosystem.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Hint {
+    pub ecosystem: Ecosystem,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -149,6 +159,7 @@ pub fn check(
         denied: Vec::new(),
         needs_decision: Vec::new(),
         could_not_check: Vec::new(),
+        hints: Vec::new(),
         passed: PassedSummary::default(),
         licenses_found: Vec::new(),
         unused_exceptions: Vec::new(),
@@ -180,6 +191,9 @@ pub fn check(
     let mut passed_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut found_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut passed_packages = Vec::new();
+    // Ecosystems with a package in "could not check" because it isn't in
+    // the cache: those get a hint on how to download it.
+    let mut not_cached: BTreeSet<Ecosystem> = BTreeSet::new();
     for dep in &all_deps {
         let status = normalize(&dep.declared);
         let could_not_check = matches!(
@@ -195,6 +209,9 @@ pub fn check(
                 other => {
                     let entry = package_result(dep, &status, non_spdx_reason(other));
                     if could_not_check {
+                        if matches!(status, LicenseStatus::NotInCache) {
+                            not_cached.insert(dep.ecosystem);
+                        }
                         report.could_not_check.push(entry);
                     } else {
                         report.needs_decision.push(entry);
@@ -229,6 +246,9 @@ pub fn check(
             Verdict::Review { reason } => {
                 let entry = package_result(dep, &status, Some(reason));
                 if could_not_check {
+                    if matches!(status, LicenseStatus::NotInCache) {
+                        not_cached.insert(dep.ecosystem);
+                    }
                     report.could_not_check.push(entry);
                 } else {
                     report.needs_decision.push(entry);
@@ -239,6 +259,13 @@ pub fn check(
     report.passed.by_license = counts(passed_counts);
     report.passed.packages = options.list_passed.then_some(passed_packages);
     report.licenses_found = counts(found_counts);
+    report.hints = not_cached
+        .into_iter()
+        .map(|ecosystem| Hint {
+            ecosystem,
+            message: download_hint(ecosystem).to_string(),
+        })
+        .collect();
     if let Some(policy) = &policy {
         report.unused_exceptions = policy.unused_exceptions(
             &read_ecosystems,
@@ -249,6 +276,22 @@ pub fn check(
     }
     report.outcome = outcome(&report, policy.is_some());
     Ok(report)
+}
+
+/// How to get packages that aren't in the cache. The user runs the command,
+/// so licheck itself stays offline.
+fn download_hint(ecosystem: Ecosystem) -> &'static str {
+    match ecosystem {
+        Ecosystem::Cargo => {
+            "Some crates aren't downloaded, often because they are only for other \
+             platforms. Run `cargo fetch --locked` in the project to download them, \
+             then check again."
+        }
+        Ecosystem::NuGet => {
+            "Some packages aren't in the NuGet packages folder. Run `dotnet restore`, \
+             then check again."
+        }
+    }
 }
 
 /// The top line. Pass only when nothing failed, nothing was denied and
@@ -363,6 +406,14 @@ impl Report {
         section(&mut out, "Denied", &self.denied);
         section(&mut out, "Needs a decision", &self.needs_decision);
         section(&mut out, "Could not check", &self.could_not_check);
+        for hint in &self.hints {
+            let _ = writeln!(
+                out,
+                "  Hint ({}): {}",
+                ecosystem_name(hint.ecosystem),
+                hint.message
+            );
+        }
 
         if self.policy_file.is_some() && self.passed.count > 0 {
             let _ = writeln!(out, "\nPassed ({}):", self.passed.count);

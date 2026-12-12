@@ -169,3 +169,38 @@ fn structured_output_uses_plain_names() {
     assert_eq!(json["needs_decision"][0]["ecosystem"], "cargo");
     assert_eq!(json["passed"]["count"], 3);
 }
+
+#[test]
+fn packages_missing_from_the_cache_get_a_download_hint() {
+    let report = report("review");
+    assert_eq!(report.hints.len(), 1);
+    assert_eq!(report.hints[0].ecosystem, Ecosystem::Cargo);
+    assert!(report.hints[0].message.contains("cargo fetch --locked"));
+    assert!(
+        report
+            .to_text()
+            .contains("  Hint (cargo): Some crates aren't downloaded")
+    );
+    // A hint never changes the outcome.
+    assert_eq!(report.outcome, Outcome::NeedsReview);
+}
+
+#[test]
+fn nuget_packages_missing_from_the_cache_get_a_restore_hint() {
+    // The NuGet reader's own fixture project has Fx.NotCached.
+    let report = check(
+        &fixtures().join("nuget/projects/lockfile"),
+        &readers(),
+        CheckOptions::default(),
+    )
+    .expect("report");
+    assert_eq!(report.hints.len(), 1);
+    assert_eq!(report.hints[0].ecosystem, Ecosystem::NuGet);
+    assert!(report.hints[0].message.contains("dotnet restore"));
+}
+
+#[test]
+fn no_hint_when_every_package_is_in_the_cache() {
+    assert!(report("pass").hints.is_empty());
+    assert!(report("denied").hints.is_empty());
+}
