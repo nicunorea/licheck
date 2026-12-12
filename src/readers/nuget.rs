@@ -38,13 +38,16 @@ impl NuGetReader {
     }
 
     /// Where NuGet keeps its packages on this machine: `NUGET_PACKAGES` if
-    /// set, otherwise `~/.nuget/packages`. `None` if neither can be determined.
+    /// set, otherwise `~/.nuget/packages`. An error, with the reason, if
+    /// `NUGET_PACKAGES` is a relative path or there is no home folder.
     /// A `globalPackagesFolder` setting in `nuget.config` is not read.
-    pub fn default_packages_root() -> Option<PathBuf> {
-        match std::env::var_os("NUGET_PACKAGES") {
-            Some(root) if !root.is_empty() => Some(PathBuf::from(root)),
-            _ => std::env::home_dir().map(|home| home.join(".nuget").join("packages")),
-        }
+    pub fn default_packages_root() -> Result<PathBuf, String> {
+        super::cache_root(
+            "NUGET_PACKAGES",
+            std::env::var_os("NUGET_PACKAGES"),
+            std::env::home_dir(),
+            &[".nuget", "packages"],
+        )
     }
 
     /// Finds one package in the packages folder and turns its `.nuspec` into

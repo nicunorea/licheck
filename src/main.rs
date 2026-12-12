@@ -102,13 +102,12 @@ impl Licheck {
 }
 
 /// Builds the readers for this call and runs the check. The readers are
-/// built per call, so a missing home folder is a clear tool error rather
+/// built per call, so a cache folder that can't be found (no home folder,
+/// or a relative CARGO_HOME or NUGET_PACKAGES) is a clear tool error rather
 /// than a server that won't start.
 fn run_check(project: &Path, options: CheckOptions) -> Result<Report, String> {
-    let cargo_home = CargoReader::default_cargo_home()
-        .ok_or("could not find the Cargo home folder: set CARGO_HOME or HOME")?;
-    let nuget_root = NuGetReader::default_packages_root()
-        .ok_or("could not find the NuGet packages folder: set NUGET_PACKAGES or HOME")?;
+    let cargo_home = CargoReader::default_cargo_home()?;
+    let nuget_root = NuGetReader::default_packages_root()?;
     let readers: Vec<Box<dyn EcosystemReader>> = vec![
         Box::new(CargoReader::new(cargo_home)),
         Box::new(NuGetReader::new(nuget_root)),

@@ -16,9 +16,12 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
 
-    let Some(cargo_home) = CargoReader::default_cargo_home() else {
-        eprintln!("could not find Cargo's home folder");
-        exit(1);
+    let cargo_home = match CargoReader::default_cargo_home() {
+        Ok(cargo_home) => cargo_home,
+        Err(message) => {
+            eprintln!("{message}");
+            exit(1);
+        }
     };
     let reader = CargoReader::new(cargo_home);
     if !reader.detect(&project) {

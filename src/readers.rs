@@ -1,5 +1,6 @@
 //! The interface every package-manager reader implements.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::model::{Ecosystem, RawDependency};
@@ -50,4 +51,94 @@ pub enum ReadError {
     /// The folder looked like a project, but no project files were found in it.
     #[error("no project files found under {}", .path.display())]
     NoProjects { path: PathBuf },
+}
+
+/// Where a package cache lives: the environment variable `variable` if it is
+/// set (its value is `value`), otherwise the `default` folders under `home`.
+/// An empty value counts as not set.
+///
+/// A relative value is an error, not resolved: Cargo resolves it against the
+/// folder `cargo` ran in, but an MCP client starts licheck in a folder the
+/// user doesn't choose, so any guess could quietly read the wrong cache.
+///
+/// The values are parameters, not read here, so tests don't have to change
+/// the process environment.
+pub(crate) fn cache_root(
+    variable: &str,
+    value: Option<OsString>,
+    home: Option<PathBuf>,
+    default: &[&str],
+) -> Result<PathBuf, String> {
+    match value {
+        Some(value) if !value.is_empty() => {
+            let path = PathBuf::from(value);
+            if path.is_absolute() {
+                Ok(path)
+            } else {
+                Err(format!(
+                    "{variable} is a relative path ({}); set it to an absolute path",
+                    path.display()
+                ))
+            }
+        }
+        _ => {
+            let home = home.ok_or_else(|| {
+                format!("could not find the home folder; set {variable} to an absolute path")
+            })?;
+            Ok(default.iter().fold(home, |path, part| path.join(part)))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root(value: Option<&str>, home: Option<&str>) -> Result<PathBuf, String> {
+        cache_root(
+            "CARGO_HOME",
+            value.map(OsString::from),
+            home.map(PathBuf::from),
+            &[".cargo"],
+        )
+    }
+
+    #[test]
+    fn an_absolute_value_is_used_as_is() {
+        assert_eq!(
+            root(Some("/opt/cargo"), Some("/home/me")),
+            Ok(PathBuf::from("/opt/cargo"))
+        );
+    }
+
+    #[test]
+    fn without_a_value_the_default_under_home_is_used() {
+        assert_eq!(
+            root(None, Some("/home/me")),
+            Ok(PathBuf::from("/home/me/.cargo"))
+        );
+        // Empty counts as not set.
+        assert_eq!(
+            root(Some(""), Some("/home/me")),
+            Ok(PathBuf::from("/home/me/.cargo"))
+        );
+    }
+
+    #[test]
+    fn a_relative_value_is_an_error_naming_the_variable() {
+        for relative in [".cargo-cache", "cache/cargo", "./cargo", "../cargo"] {
+            let error = root(Some(relative), Some("/home/me")).expect_err(relative);
+            assert!(error.contains("CARGO_HOME is a relative path"), "{error}");
+            assert!(error.contains(relative), "{error}");
+        }
+    }
+
+    #[test]
+    fn no_value_and_no_home_is_an_error() {
+        let error = root(None, None).expect_err("no home");
+        assert!(
+            error.contains("set CARGO_HOME to an absolute path"),
+            "{error}"
+        );
+    }
 }

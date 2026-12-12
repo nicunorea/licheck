@@ -16,9 +16,12 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
 
-    let Some(packages_root) = NuGetReader::default_packages_root() else {
-        eprintln!("could not find NuGet's packages folder");
-        exit(1);
+    let packages_root = match NuGetReader::default_packages_root() {
+        Ok(packages_root) => packages_root,
+        Err(message) => {
+            eprintln!("{message}");
+            exit(1);
+        }
     };
     let reader = NuGetReader::new(packages_root);
     if !reader.detect(&project) {

@@ -27,12 +27,15 @@ impl CargoReader {
     }
 
     /// Where Cargo keeps its cache on this machine: `CARGO_HOME` if set,
-    /// otherwise `~/.cargo`. `None` if neither can be determined.
-    pub fn default_cargo_home() -> Option<PathBuf> {
-        match std::env::var_os("CARGO_HOME") {
-            Some(home) if !home.is_empty() => Some(PathBuf::from(home)),
-            _ => std::env::home_dir().map(|home| home.join(".cargo")),
-        }
+    /// otherwise `~/.cargo`. An error, with the reason, if `CARGO_HOME` is a
+    /// relative path or there is no home folder.
+    pub fn default_cargo_home() -> Result<PathBuf, String> {
+        super::cache_root(
+            "CARGO_HOME",
+            std::env::var_os("CARGO_HOME"),
+            std::env::home_dir(),
+            &[".cargo"],
+        )
     }
 
     /// Every registry folder under `<cargo_home>/registry/src/`, sorted.

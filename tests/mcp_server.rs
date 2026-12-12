@@ -2,6 +2,7 @@
 //! over stdin and stdout, and checks the replies. CARGO_HOME and
 //! NUGET_PACKAGES point at the fixture caches, never the real ones.
 
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -22,8 +23,12 @@ struct Server {
 
 impl Server {
     fn start() -> Server {
+        Server::start_with_cargo_home(fixtures().join("cargo/home").as_os_str())
+    }
+
+    fn start_with_cargo_home(cargo_home: &OsStr) -> Server {
         let mut child = Command::new(env!("CARGO_BIN_EXE_licheck"))
-            .env("CARGO_HOME", fixtures().join("cargo/home"))
+            .env("CARGO_HOME", cargo_home)
             .env("NUGET_PACKAGES", fixtures().join("nuget/packages"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -172,4 +177,16 @@ fn problems_come_back_as_tool_errors_with_a_message() {
             text_of(&result)
         );
     }
+}
+
+#[test]
+fn a_relative_cargo_home_is_a_tool_error_naming_it() {
+    let mut server = Server::start_with_cargo_home(OsStr::new("relative/cargo"));
+    let result = server.call(json!({ "path": fixtures().join("check/pass") }));
+    assert_eq!(result["isError"], true);
+    let text = text_of(&result);
+    assert!(
+        text.contains("CARGO_HOME is a relative path (relative/cargo)"),
+        "{text}"
+    );
 }
