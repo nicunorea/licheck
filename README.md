@@ -11,9 +11,10 @@ never leave it. It ships as a single binary with no Node or Python runtime.
 Early, and not yet usable as a license checker: the MCP server still only has
 a `hello` tool that proves the wiring works.
 
-What exists so far are two **readers** (library code, not yet exposed as an
-MCP tool). Each reads a project's exact dependency list and the local package
-cache, and reports what each dependency declares about its license:
+What exists so far is the library code behind a check, not yet exposed as an
+MCP tool. Two **readers** each read a project's exact dependency list and the
+local package cache, and report what each dependency declares about its
+license:
 
 - a license expression, as written (e.g. `MIT OR Apache-2.0`)
 - a license file only
@@ -50,7 +51,18 @@ without an explicit allow: an unlisted license, license text that isn't SPDX,
 a license file or URL only, or a package that isn't in the cache all go to
 review. See [Policy file](#policy-file) for the format.
 
-Next: a report, then an MCP tool that runs it all. npm after that.
+**Report:** a check runs every reader that recognizes the folder, applies the
+policy, and gives one result whose top line is pass only when every package
+was checked and passed. Otherwise it names the most serious problem: denied,
+then incomplete (part of the project couldn't be read, e.g. a .NET project
+that was never restored), then needs review. Packages are grouped by what to
+do next: denied, needs a decision, or could not check. Exceptions in
+`licheck.toml` that no longer match any package are listed, so they can be
+cleaned up after upgrades. The result comes as a short text summary and as
+structured data. Without a policy file, it lists the licenses your
+dependencies declare, as a starting point for writing one.
+
+Next: an MCP tool that runs the check. npm after that.
 
 A guiding rule: an unknown or guessed license is never passed silently. When
 licheck can't tell, it says so.
