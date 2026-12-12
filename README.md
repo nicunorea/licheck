@@ -29,11 +29,12 @@ dependencies (crates.io and private registries) and git dependencies. The
 workspace's own packages are left out.
 
 **NuGet:** point it at a solution or project folder. For each project it reads
-`packages.lock.json`, or else `obj/project.assets.json` from the last
-`dotnet restore`, and looks packages up in the NuGet packages folder. Every
-target framework and runtime is included, and the solution's own projects are
-left out. Legacy `packages.config` projects are not supported yet; licheck
-reports them instead of skipping them.
+`packages.lock.json`, or else `project.assets.json` from the last
+`dotnet restore` (in `obj/`, or in `artifacts/obj/<project>/` when the repo
+uses `UseArtifactsOutput`), and looks packages up in the NuGet packages folder.
+Every target framework and runtime is included, and the solution's own
+projects are left out. Legacy `packages.config` projects are not supported
+yet; licheck reports them instead of skipping them.
 
 **License text:** what a package declares is turned into an SPDX expression
 where that can be done exactly. Letter case is corrected (`mit` becomes
