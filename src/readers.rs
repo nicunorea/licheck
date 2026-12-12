@@ -13,7 +13,10 @@ pub trait EcosystemReader: Send + Sync {
     fn ecosystem(&self) -> Ecosystem;
 
     /// True if `project` looks like a project of this ecosystem,
-    /// e.g. it contains a `Cargo.lock`. Must be cheap and must not fail.
+    /// e.g. it contains a `Cargo.toml`. Must be cheap and must not fail.
+    /// Detect on the project file, not the lockfile: a project without a
+    /// lockfile must still be detected, so `read` can report it instead of
+    /// it being skipped silently.
     fn detect(&self, project: &Path) -> bool;
 
     /// Lists every dependency with its declared license.
