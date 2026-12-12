@@ -17,6 +17,9 @@ const MAX_NUSPEC_BYTES: u64 = 1024 * 1024;
 /// `.nupkg.metadata` is a few hundred bytes; anything far larger is not one.
 const MAX_METADATA_BYTES: u64 = 64 * 1024;
 
+/// A `packages.config` far larger than this is not a package list.
+const MAX_PACKAGES_CONFIG_BYTES: u64 = 1024 * 1024;
+
 /// File extensions of the project types NuGet restores.
 const PROJECT_EXTENSIONS: [&str; 3] = ["csproj", "fsproj", "vbproj"];
 
@@ -60,11 +63,13 @@ impl NuGetReader {
             let reason = format!("package id or version is not a plain name: {id} {version}");
             return (DeclaredLicense::Unreadable(reason), None);
         }
+        // NuGet names folders with the lowercase id and the normalized
+        // version, so "1.2.3.0" in a packages.config is in "1.2.3".
         let id_lower = id.to_lowercase();
         let package_dir = self
             .packages_root
             .join(&id_lower)
-            .join(version.to_lowercase());
+            .join(normalize_version(version));
         // NuGet writes `.nupkg.metadata` last. Without it, the package was
         // never fully extracted, so it doesn't count.
         let metadata_path = package_dir.join(".nupkg.metadata");
@@ -110,12 +115,13 @@ impl EcosystemReader for NuGetReader {
         }
         project_files.sort();
 
-        // NuGet ids and versions are case-insensitive. The first spelling seen wins.
+        // NuGet ids and versions are case-insensitive, and "1.2.3.0" is
+        // "1.2.3". The first spelling seen wins.
         let mut seen = HashSet::new();
         let mut deps = Vec::new();
         for project_file in &project_files {
             for (id, version) in locked_packages(project_file, project)? {
-                if !seen.insert((id.to_lowercase(), version.to_lowercase())) {
+                if !seen.insert((id.to_lowercase(), normalize_version(&version))) {
                     continue;
                 }
                 let (declared, source) = self.package_license(&id, &version);
@@ -198,12 +204,12 @@ fn locked_packages(project_file: &Path, root: &Path) -> Result<Vec<(String, Stri
     if let Some(assets_path) = newest_file(candidates.into_iter().flatten()) {
         return assets_file_packages(&assets_path, project_name);
     }
+    // Legacy .NET Framework projects. Checked last, so a project moved to
+    // PackageReference is read from its restore output even if an old
+    // packages.config was left behind.
     let config_path = dir.join("packages.config");
     if config_path.is_file() {
-        return Err(ReadError::Unsupported {
-            path: config_path,
-            reason: "packages.config projects are not supported yet",
-        });
+        return packages_config_packages(&config_path);
     }
     Err(ReadError::MissingLockfile {
         path: lock_path,
@@ -361,6 +367,48 @@ fn assets_file_packages(
                 format!("library key without a version: {key}"),
             ));
         };
+        packages.push((id.to_string(), version.to_string()));
+    }
+    Ok(packages)
+}
+
+/// Reads a legacy `packages.config`. It lists every package the project
+/// uses, transitive ones included, each at an exact version, so it needs no
+/// restore output. Development dependencies are included, like everywhere
+/// else. Anything malformed fails the read, naming the file.
+fn packages_config_packages(path: &Path) -> Result<Vec<(String, String)>, ReadError> {
+    let text = read_limited(path, MAX_PACKAGES_CONFIG_BYTES)
+        .map_err(|message| parse_error(path, message))?;
+    let document =
+        roxmltree::Document::parse(&text).map_err(|error| parse_error(path, error.to_string()))?;
+    let root = document.root_element();
+    if root.tag_name().name() != "packages" {
+        return Err(parse_error(
+            path,
+            format!("expected <packages>, found <{}>", root.tag_name().name()),
+        ));
+    }
+    let mut packages = Vec::new();
+    for element in root.children().filter(|node| node.is_element()) {
+        if element.tag_name().name() != "package" {
+            continue;
+        }
+        let attribute = |name: &str| element.attribute(name).map(str::trim).unwrap_or("");
+        let (id, version) = (attribute("id"), attribute("version"));
+        if id.is_empty() || version.is_empty() {
+            return Err(parse_error(
+                path,
+                format!("a <package> without an id or version (id \"{id}\")"),
+            ));
+        }
+        // NuGet allows only exact versions here; a range has no single
+        // version to look up.
+        if version.contains(['[', ']', '(', ')', ',']) {
+            return Err(parse_error(
+                path,
+                format!("{id} has a version range ({version}), not an exact version"),
+            ));
+        }
         packages.push((id.to_string(), version.to_string()));
     }
     Ok(packages)

@@ -283,12 +283,63 @@ fn unrestored_project_is_an_error() {
 }
 
 #[test]
-fn packages_config_is_unsupported() {
-    match reader().read(&project("packages-config")) {
-        Err(ReadError::Unsupported { path, .. }) => {
-            assert_eq!(path, project("packages-config").join("packages.config"));
+fn packages_config_lists_every_package_as_written() {
+    let deps = read_project("packages-config");
+    let listed: Vec<(&str, &str)> = deps
+        .iter()
+        .map(|dep| (dep.name.as_str(), dep.version.as_str()))
+        .collect();
+    // Development dependencies are included; versions are kept as written.
+    assert_eq!(
+        listed,
+        [
+            ("Fx.Expression", "1.0.0.0"),
+            ("Fx.File", "1.0.0"),
+            ("Fx.NotRestored", "1.0.0"),
+        ]
+    );
+}
+
+#[test]
+fn packages_config_licenses_come_from_the_global_packages_folder() {
+    let deps = read_project("packages-config");
+    // "1.0.0.0" is found in NuGet's normalized folder, fx.expression/1.0.0.
+    assert_eq!(
+        declared(&deps, "Fx.Expression"),
+        DeclaredLicense::Expression("MIT OR Apache-2.0".into())
+    );
+    assert!(matches!(
+        declared(&deps, "Fx.File"),
+        DeclaredLicense::File(_)
+    ));
+    assert_eq!(
+        declared(&deps, "Fx.NotRestored"),
+        DeclaredLicense::NotInCache
+    );
+}
+
+#[test]
+fn restore_output_wins_over_a_leftover_packages_config() {
+    // The leftover packages.config lists only Fx.UrlOnly.
+    let deps = read_project("packages-config-migrated");
+    let names: Vec<&str> = deps.iter().map(|dep| dep.name.as_str()).collect();
+    assert_eq!(names, ["Fx.Expression", "Fx.Missing"]);
+}
+
+#[test]
+fn a_malformed_packages_config_fails_the_read_naming_the_file() {
+    for (name, expected) in [
+        ("packages-config-broken", "without an id or version"),
+        ("packages-config-range", "version range"),
+        ("packages-config-wrong-root", "expected <packages>"),
+    ] {
+        match reader().read(&project(name)) {
+            Err(ReadError::Parse { path, message }) => {
+                assert_eq!(path, project(name).join("packages.config"), "{name}");
+                assert!(message.contains(expected), "{name}: {message}");
+            }
+            other => panic!("{name}: expected Parse, got {other:?}"),
         }
-        other => panic!("expected Unsupported, got {other:?}"),
     }
 }
 

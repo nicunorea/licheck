@@ -313,8 +313,9 @@ fn download_hint(ecosystem: Ecosystem) -> &'static str {
              then check again."
         }
         Ecosystem::NuGet => {
-            "Some packages aren't in the NuGet packages folder. Run `dotnet restore`, \
-             then check again."
+            "Some packages aren't in the NuGet packages folder. Run `dotnet restore` \
+             (for packages.config projects, `nuget restore` or \
+             `msbuild -t:restore -p:RestorePackagesConfig=true`), then check again."
         }
         Ecosystem::Npm => {
             "Some packages aren't installed in node_modules. Run `npm ci` in the \

@@ -35,8 +35,12 @@ workspace's own packages are left out.
 `dotnet restore` (in `obj/`, or in `artifacts/obj/<project>/` when the repo
 uses `UseArtifactsOutput`), and looks packages up in the NuGet packages folder.
 Every target framework and runtime is included, and the solution's own
-projects are left out. Legacy `packages.config` projects are not supported
-yet; licheck reports them instead of skipping them.
+projects are left out. Legacy .NET Framework projects with a `packages.config`
+are read from that file, which already lists every package at an exact
+version; their licenses come from the same NuGet packages folder. This part
+is tested with fixtures only: `packages.config` projects can't be restored on
+macOS or Linux, and a package that is only in the solution's `packages/`
+folder shows as not in cache.
 
 **npm:** reads `package-lock.json` (or `npm-shrinkwrap.json`, lockfile version
 2 or 3) and the installed packages in the project's `node_modules`, so run
@@ -73,7 +77,7 @@ cleaned up after upgrades. The result comes as a short text summary and as
 structured data. Without a policy file, it lists the licenses your
 dependencies declare, as a starting point for writing one.
 
-Next: yarn and pnpm lockfiles, and legacy NuGet `packages.config`.
+Next: yarn and pnpm lockfiles.
 
 A guiding rule: an unknown or guessed license is never passed silently. When
 licheck can't tell, it says so.
@@ -120,7 +124,9 @@ name, version, source, license and the reason it is listed.
 If packages are reported as not in the cache, the report says how to get
 them: `cargo fetch --locked` downloads crates for every platform (Cargo
 skips the ones your machine doesn't need), `dotnet restore` fills the
-NuGet packages folder, and `npm ci` fills `node_modules`. licheck itself
+NuGet packages folder (for `packages.config` projects, `nuget restore` or
+`msbuild -t:restore -p:RestorePackagesConfig=true`), and `npm ci` fills
+`node_modules`. licheck itself
 never downloads anything.
 
 After rebuilding licheck, restart the client so it starts the new binary. A
