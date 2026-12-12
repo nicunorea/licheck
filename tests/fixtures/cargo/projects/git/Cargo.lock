@@ -23,6 +23,11 @@ version = "0.3.0"
 source = "git+https://example.com/fx-repo#abc1234000000000000000000000000000000000"
 
 [[package]]
+name = "fx-git-noinherit"
+version = "0.3.0"
+source = "git+https://example.com/fx-repo#abc1234000000000000000000000000000000000"
+
+[[package]]
 name = "fx-git-orphan"
 version = "0.3.0"
 source = "git+https://example.com/fx-norootlic?branch=main#9876543000000000000000000000000000000000"
@@ -40,10 +45,17 @@ dependencies = [
  "fx-git-file",
  "fx-git-gone",
  "fx-git-inherits",
+ "fx-git-noinherit",
  "fx-git-orphan",
  "fx-git-own",
+ "fx-git-twice",
  "fx-git-unfinished",
 ]
+
+[[package]]
+name = "fx-git-twice"
+version = "0.3.0"
+source = "git+https://example.com/fx-repo#abc1234000000000000000000000000000000000"
 
 [[package]]
 name = "fx-git-unfinished"

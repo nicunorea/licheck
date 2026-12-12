@@ -112,8 +112,8 @@ fn corrupt_manifest_is_unreadable_and_the_rest_is_still_read() {
     let deps = read_project("registry");
     let reason = unreadable_reason(declared(&deps, "fx-corrupt"));
     assert!(reason.contains("could not parse"), "reason: {reason}");
-    // 16 locked packages minus the project itself.
-    assert_eq!(deps.len(), 15);
+    // 17 locked packages minus the project itself.
+    assert_eq!(deps.len(), 16);
 }
 
 #[test]
@@ -182,6 +182,13 @@ fn unknown_source_kind_is_unreadable() {
 }
 
 #[test]
+fn registry_url_without_host_is_unreadable() {
+    let deps = read_project("registry");
+    let reason = unreadable_reason(declared(&deps, "fx-bad-registry-url"));
+    assert!(reason.contains("no host"), "reason: {reason}");
+}
+
+#[test]
 fn project_itself_is_left_out_and_all_are_cargo() {
     let deps = read_project("registry");
     assert!(deps.iter().all(|dep| dep.name != "fx-registry-project"));
@@ -200,7 +207,11 @@ fn empty_cargo_home_means_not_in_cache() {
     let deps = reader
         .read(&fixtures().join("projects/registry"))
         .expect("a missing cache is not an error");
-    for dep in deps.iter().filter(|dep| dep.name != "fx-odd-source") {
+    let unreadable_anyway = ["fx-odd-source", "fx-bad-registry-url"];
+    for dep in deps
+        .iter()
+        .filter(|dep| !unreadable_anyway.contains(&dep.name.as_str()))
+    {
         assert_eq!(dep.declared, DeclaredLicense::NotInCache, "{}", dep.name);
     }
 }
@@ -328,4 +339,23 @@ fn git_inheritance_without_root_license_is_unreadable() {
         reason.contains("license.workspace = true"),
         "reason: {reason}"
     );
+}
+
+#[test]
+fn same_named_crates_with_different_licenses_in_checkout_are_unreadable() {
+    // `crates/` and `vendor/` both hold an `fx-git-twice`. licheck can't tell
+    // which one Cargo built, so it must not pick one.
+    let deps = read_project("git");
+    let reason = unreadable_reason(declared(&deps, "fx-git-twice"));
+    assert!(
+        reason.contains("different license fields"),
+        "reason: {reason}"
+    );
+}
+
+#[test]
+fn git_license_with_workspace_false_is_unreadable() {
+    let deps = read_project("git");
+    let reason = unreadable_reason(declared(&deps, "fx-git-noinherit"));
+    assert!(reason.contains("workspace = false"), "reason: {reason}");
 }

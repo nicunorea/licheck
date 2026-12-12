@@ -3,6 +3,11 @@
 version = 4
 
 [[package]]
+name = "fx-bad-registry-url"
+version = "1.0.0"
+source = "registry+not-a-url"
+
+[[package]]
 name = "fx-both"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

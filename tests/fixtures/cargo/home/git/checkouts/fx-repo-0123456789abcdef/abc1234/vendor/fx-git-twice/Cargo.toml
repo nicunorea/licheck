@@ -1,0 +1,6 @@
+[package]
+name = "fx-git-twice"
+version = "0.1.0"
+description = "licheck test fixture: vendored copy, same name, other license"
+license = "Apache-2.0"
+edition = "2021"
