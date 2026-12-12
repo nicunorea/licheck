@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use licheck::check::{CheckOptions, Report, check};
 use licheck::readers::EcosystemReader;
 use licheck::readers::cargo::CargoReader;
+use licheck::readers::npm::NpmReader;
 use licheck::readers::nuget::NuGetReader;
 use rmcp::{
     ErrorData, ServerHandler, ServiceExt,
@@ -26,7 +27,8 @@ pub struct CheckRequest {
     /// show the doc comment's line breaks.
     #[schemars(
         description = "Absolute path of the project folder: a Cargo project or \
-                       workspace, or a folder with a .NET solution or project file."
+                       workspace, a folder with a .NET solution or project file, or an \
+                       npm project with package-lock.json."
     )]
     pub path: String,
     /// Also list every passed package, not only counts per license.
@@ -55,7 +57,7 @@ impl Licheck {
         description = "Checks the licenses of a project's dependencies against the \
                        project's licheck.toml policy, offline: it reads the lockfiles \
                        and the local package caches, and never uses the network. \
-                       Supports Cargo and NuGet. Give an absolute folder path. The \
+                       Supports Cargo, NuGet and npm. Give an absolute folder path. The \
                        result is license information, not legal advice.",
         output_schema = schema_for_output::<Report>(),
         annotations(
@@ -111,6 +113,7 @@ fn run_check(project: &Path, options: CheckOptions) -> Result<Report, String> {
     let readers: Vec<Box<dyn EcosystemReader>> = vec![
         Box::new(CargoReader::new(cargo_home)),
         Box::new(NuGetReader::new(nuget_root)),
+        Box::new(NpmReader::new()),
     ];
     check(project, &readers, options).map_err(|error| error.to_string())
 }

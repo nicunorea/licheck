@@ -3,14 +3,13 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::io::{self, Read};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::model::{DeclaredLicense, Ecosystem, RawDependency};
-use crate::readers::{EcosystemReader, ReadError};
+use crate::readers::{EcosystemReader, ReadError, read_limited, relative_inside};
 
 /// Real `.nuspec` files are a few KB. Larger ones are not read.
 const MAX_NUSPEC_BYTES: u64 = 1024 * 1024;
@@ -374,29 +373,6 @@ fn is_plain_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\'])
 }
 
-/// Reads a text file, refusing files larger than `limit` bytes. The error is
-/// the reason, ready for `DeclaredLicense::Unreadable`.
-fn read_limited(path: &Path, limit: u64) -> Result<String, String> {
-    let file = fs::File::open(path).map_err(|error| match error.kind() {
-        io::ErrorKind::NotFound => format!("no {} in the package folder", file_name(path)),
-        _ => format!("could not read {}: {error}", path.display()),
-    })?;
-    let mut text = String::new();
-    file.take(limit + 1)
-        .read_to_string(&mut text)
-        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    if text.len() as u64 > limit {
-        return Err(format!("{} is larger than {limit} bytes", file_name(path)));
-    }
-    Ok(text)
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
 /// Turns a `.nuspec` into a `DeclaredLicense`. `<license>` wins over
 /// `<licenseUrl>`; empty values count as not set.
 fn declared_from_nuspec(
@@ -478,18 +454,6 @@ fn child_text<'a>(node: roxmltree::Node<'a, '_>, name: &str) -> &'a str {
         .and_then(|child| child.text())
         .unwrap_or("")
         .trim()
-}
-
-/// A license file path from a `.nuspec` as a relative path, if it stays
-/// inside the package folder. Backslashes count as separators, because
-/// packages built on Windows may use them.
-fn relative_inside(value: &str) -> Option<PathBuf> {
-    let unified = value.replace('\\', "/");
-    let path = Path::new(&unified);
-    let inside = path
-        .components()
-        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
-    inside.then(|| path.to_path_buf())
 }
 
 /// A NuGet version in the form NuGet uses for folder names, so "1.0",

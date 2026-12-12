@@ -75,6 +75,7 @@ struct PackageException {
 enum EcosystemName {
     Cargo,
     Nuget,
+    Npm,
 }
 
 /// `licheck.toml` as written. Unknown keys are errors, so a typo such as
@@ -289,6 +290,7 @@ impl From<EcosystemName> for Ecosystem {
         match name {
             EcosystemName::Cargo => Ecosystem::Cargo,
             EcosystemName::Nuget => Ecosystem::NuGet,
+            EcosystemName::Npm => Ecosystem::Npm,
         }
     }
 }
@@ -317,7 +319,7 @@ enum ParseFailure {
 }
 
 impl PackageException {
-    /// NuGet ids and versions are case-insensitive; Cargo's are not.
+    /// NuGet ids and versions are case-insensitive; Cargo's and npm's are not.
     /// Without a `source` in the exception, any source matches.
     fn matches(
         &self,
@@ -327,7 +329,8 @@ impl PackageException {
         source: Option<&str>,
     ) -> bool {
         match (self.ecosystem, ecosystem) {
-            (EcosystemName::Cargo, Ecosystem::Cargo) => {
+            // Cargo and npm names are case-sensitive.
+            (EcosystemName::Cargo, Ecosystem::Cargo) | (EcosystemName::Npm, Ecosystem::Npm) => {
                 self.name == name
                     && self.version == version
                     && self.source.as_deref().is_none_or(|pin| Some(pin) == source)

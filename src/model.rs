@@ -11,6 +11,7 @@ use std::path::PathBuf;
 pub enum Ecosystem {
     Cargo,
     NuGet,
+    Npm,
 }
 
 /// What a package says about its license, exactly as found in its metadata.
@@ -62,8 +63,15 @@ const PUBLIC_SOURCES: [(Ecosystem, &str); 3] = [
     (Ecosystem::NuGet, "https://api.nuget.org/v3/index.json"),
 ];
 
+/// npm records each package's tarball URL, so the public registry is a
+/// prefix rather than a whole value.
+const NPM_PUBLIC_REGISTRY: &str = "https://registry.npmjs.org/";
+
 /// True if `source` is the public registry of `ecosystem`.
 pub fn is_public_source(ecosystem: Ecosystem, source: &str) -> bool {
+    if ecosystem == Ecosystem::Npm {
+        return source.starts_with(NPM_PUBLIC_REGISTRY);
+    }
     PUBLIC_SOURCES.iter().any(|(public_ecosystem, public)| {
         *public_ecosystem == ecosystem && public.eq_ignore_ascii_case(source)
     })

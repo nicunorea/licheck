@@ -1,0 +1,325 @@
+//! Reader for npm projects: `package-lock.json` (or `npm-shrinkwrap.json`)
+//! plus the installed packages in the project's `node_modules`.
+//!
+//! npm's own cache (`~/.npm/_cacache`) holds compressed tarballs, not
+//! readable folders, so the readable copy of each package is the one
+//! `npm ci` or `npm install` put in `node_modules`. The lockfile's own
+//! `license` field is not used: lockfiles are rarely reviewed, so a change
+//! to it could go unnoticed.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Component, Path};
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::model::{DeclaredLicense, Ecosystem, RawDependency};
+use crate::readers::{EcosystemReader, ReadError, read_limited, relative_inside};
+
+/// An installed `package.json` far larger than this is not a manifest.
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+
+/// Reads npm projects. Unlike the Cargo and NuGet readers it needs no cache
+/// folder: installed packages live inside the project, in `node_modules`.
+#[derive(Debug, Default)]
+pub struct NpmReader;
+
+impl NpmReader {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl EcosystemReader for NpmReader {
+    fn ecosystem(&self) -> Ecosystem {
+        Ecosystem::Npm
+    }
+
+    fn detect(&self, project: &Path) -> bool {
+        project.join("package.json").is_file()
+    }
+
+    fn read(&self, project: &Path) -> Result<Vec<RawDependency>, ReadError> {
+        let lock_path = lockfile_path(project)?;
+        let lockfile: Lockfile = read_json(&lock_path)?;
+        match lockfile.lockfile_version {
+            2 | 3 => {}
+            1 => {
+                return Err(ReadError::Unsupported {
+                    path: lock_path,
+                    reason: "lockfile version 1 (npm 6) is not supported; \
+                             running `npm install` with npm 7 or later upgrades it",
+                });
+            }
+            other => {
+                return Err(parse_error(
+                    &lock_path,
+                    format!("unsupported lockfile version {other}"),
+                ));
+            }
+        }
+
+        let mut deps = Vec::new();
+        for (key, entry) in lockfile.packages {
+            // "" is the project itself. A key without node_modules/ is a
+            // workspace folder, and a link points to one: the project's own
+            // code, not a dependency.
+            let Some(derived_name) = name_from_key(&key) else {
+                continue;
+            };
+            if entry.link {
+                continue;
+            }
+            let name = entry
+                .name
+                .clone()
+                .unwrap_or_else(|| derived_name.to_string());
+            let Some(version) = entry.version.clone() else {
+                deps.push(RawDependency {
+                    name,
+                    version: String::new(),
+                    ecosystem: Ecosystem::Npm,
+                    source: entry.resolved,
+                    declared: DeclaredLicense::Unreadable(format!(
+                        "no version for {key} in the lockfile"
+                    )),
+                });
+                continue;
+            };
+            let declared = installed_license(project, &key, &name, &version);
+            deps.push(RawDependency {
+                name,
+                version,
+                ecosystem: Ecosystem::Npm,
+                source: entry.resolved,
+                declared,
+            });
+        }
+        Ok(deps)
+    }
+}
+
+/// `npm-shrinkwrap.json` if present (npm prefers it), else
+/// `package-lock.json`. Other package managers' lockfiles are reported, not
+/// skipped.
+fn lockfile_path(project: &Path) -> Result<std::path::PathBuf, ReadError> {
+    for name in ["npm-shrinkwrap.json", "package-lock.json"] {
+        let path = project.join(name);
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    for (name, reason) in [
+        ("yarn.lock", "yarn projects are not supported yet"),
+        ("pnpm-lock.yaml", "pnpm projects are not supported yet"),
+    ] {
+        let path = project.join(name);
+        if path.is_file() {
+            return Err(ReadError::Unsupported { path, reason });
+        }
+    }
+    Err(ReadError::MissingLockfile {
+        path: project.join("package-lock.json"),
+        hint: "run `npm install` to create it",
+    })
+}
+
+/// `package-lock.json`: the parts licheck needs.
+#[derive(Debug, Deserialize)]
+struct Lockfile {
+    #[serde(rename = "lockfileVersion")]
+    lockfile_version: u32,
+    #[serde(default)]
+    packages: BTreeMap<String, LockEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LockEntry {
+    version: Option<String>,
+    resolved: Option<String>,
+    /// Set for an alias (`"x": "npm:real-name@1.0.0"`): the real name.
+    name: Option<String>,
+    #[serde(default)]
+    link: bool,
+}
+
+/// The package name in a lockfile key: the part after the last
+/// `node_modules/`, e.g. "b" in "node_modules/a/node_modules/b" or
+/// "@scope/c" in "node_modules/@scope/c". `None` for the project itself and
+/// for workspace folders.
+fn name_from_key(key: &str) -> Option<&str> {
+    let (_, name) = key.rsplit_once("node_modules/")?;
+    (!name.is_empty()).then_some(name)
+}
+
+/// Reads the installed `package.json` for one lockfile entry and turns its
+/// license fields into a `DeclaredLicense`.
+fn installed_license(project: &Path, key: &str, name: &str, version: &str) -> DeclaredLicense {
+    // The key is a path under the project. Refuse anything that could leave it.
+    let key_path = Path::new(key);
+    if !key_path
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return DeclaredLicense::Unreadable(format!("lockfile key is not a plain path: {key}"));
+    }
+    let package_dir = project.join(key_path);
+    let manifest_path = package_dir.join("package.json");
+    if !manifest_path.is_file() {
+        return DeclaredLicense::NotInCache;
+    }
+    let text = match read_limited(&manifest_path, MAX_MANIFEST_BYTES) {
+        Ok(text) => text,
+        Err(reason) => return DeclaredLicense::Unreadable(reason),
+    };
+    let manifest: Value = match serde_json::from_str(&text) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            return DeclaredLicense::Unreadable(format!(
+                "could not parse {key}/package.json: {error}"
+            ));
+        }
+    };
+    // node_modules can be out of date with the lockfile, e.g. after a pull
+    // without `npm ci`. Its license would then be another version's.
+    let installed_name = manifest.get("name").and_then(Value::as_str);
+    let installed_version = manifest.get("version").and_then(Value::as_str);
+    if installed_name != Some(name) || installed_version != Some(version) {
+        return DeclaredLicense::Unreadable(format!(
+            "node_modules has {} {}, but the lockfile locks {name} {version}; run `npm ci`",
+            installed_name.unwrap_or("(no name)"),
+            installed_version.unwrap_or("(no version)")
+        ));
+    }
+    license_from_manifest(&manifest, &package_dir)
+}
+
+/// The license fields of a `package.json`. `license` wins over the older
+/// `licenses` list.
+fn license_from_manifest(manifest: &Value, package_dir: &Path) -> DeclaredLicense {
+    match manifest.get("license") {
+        Some(Value::String(text)) => return license_text(text, package_dir),
+        // The old object form: {"type": "MIT", "url": "..."}.
+        Some(Value::Object(object)) => {
+            return match object.get("type").and_then(Value::as_str) {
+                Some(kind) => license_text(kind, package_dir),
+                None => {
+                    DeclaredLicense::Unreadable("\"license\" object without a type".to_string())
+                }
+            };
+        }
+        Some(Value::Null) | None => {}
+        Some(_) => {
+            return DeclaredLicense::Unreadable(
+                "\"license\" is neither text nor an object".to_string(),
+            );
+        }
+    }
+    match manifest.get("licenses") {
+        Some(Value::Array(list)) => match list.as_slice() {
+            [] => DeclaredLicense::Missing,
+            [only] => match only.get("type").and_then(Value::as_str).or(only.as_str()) {
+                Some(kind) => license_text(kind, package_dir),
+                None => {
+                    DeclaredLicense::Unreadable("\"licenses\" entry without a type".to_string())
+                }
+            },
+            // Several licenses, but nothing says whether all apply or one may
+            // be chosen. Guessing either could be wrong.
+            _ => DeclaredLicense::Unreadable(format!(
+                "{} licenses in a \"licenses\" list, without AND or OR",
+                list.len()
+            )),
+        },
+        Some(Value::Null) | None => DeclaredLicense::Missing,
+        Some(_) => DeclaredLicense::Unreadable("\"licenses\" is not a list".to_string()),
+    }
+}
+
+/// One license value. "SEE LICENSE IN <file>" points to a file in the
+/// package; anything else is an expression, checked later (npm's
+/// "UNLICENSED" included, which normalization reports as proprietary).
+fn license_text(text: &str, package_dir: &Path) -> DeclaredLicense {
+    let text = text.trim();
+    if text.is_empty() {
+        return DeclaredLicense::Missing;
+    }
+    if let Some(file) = text.strip_prefix("SEE LICENSE IN ") {
+        return match relative_inside(file.trim()) {
+            Some(relative) => DeclaredLicense::File(package_dir.join(relative)),
+            None => DeclaredLicense::Unreadable(format!(
+                "license file path leaves the package folder: {}",
+                file.trim()
+            )),
+        };
+    }
+    DeclaredLicense::Expression(text.to_string())
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, ReadError> {
+    let text = fs::read_to_string(path).map_err(|source| ReadError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    serde_json::from_str(&text).map_err(|error| parse_error(path, error.to_string()))
+}
+
+fn parse_error(path: &Path, message: String) -> ReadError {
+    ReadError::Parse {
+        path: path.to_path_buf(),
+        message,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn name_from_key_takes_the_last_node_modules_part() {
+        assert_eq!(name_from_key("node_modules/a"), Some("a"));
+        assert_eq!(name_from_key("node_modules/a/node_modules/b"), Some("b"));
+        assert_eq!(name_from_key("node_modules/@scope/c"), Some("@scope/c"));
+        assert_eq!(name_from_key(""), None);
+        assert_eq!(name_from_key("packages/app"), None);
+    }
+
+    #[test]
+    fn license_fields_follow_the_agreed_rules() {
+        let dir = Path::new("/pkg");
+        let read =
+            |json: &str| license_from_manifest(&serde_json::from_str(json).expect("json"), dir);
+        assert_eq!(
+            read(r#"{"license":"MIT"}"#),
+            DeclaredLicense::Expression("MIT".into())
+        );
+        assert_eq!(
+            read(r#"{"license":{"type":"ISC","url":"x"}}"#),
+            DeclaredLicense::Expression("ISC".into())
+        );
+        assert_eq!(
+            read(r#"{"licenses":[{"type":"BSD-2-Clause"}]}"#),
+            DeclaredLicense::Expression("BSD-2-Clause".into())
+        );
+        assert!(matches!(
+            read(r#"{"licenses":[{"type":"MIT"},{"type":"Apache-2.0"}]}"#),
+            DeclaredLicense::Unreadable(reason) if reason.contains("without AND or OR")
+        ));
+        assert_eq!(
+            read(r#"{"license":"SEE LICENSE IN LICENSE.txt"}"#),
+            DeclaredLicense::File(dir.join("LICENSE.txt"))
+        );
+        assert!(matches!(
+            read(r#"{"license":"SEE LICENSE IN ../../secret"}"#),
+            DeclaredLicense::Unreadable(reason) if reason.contains("leaves the package folder")
+        ));
+        assert_eq!(read(r#"{"license":"  "}"#), DeclaredLicense::Missing);
+        assert_eq!(read(r#"{"name":"x"}"#), DeclaredLicense::Missing);
+        // `license` wins over `licenses`.
+        assert_eq!(
+            read(r#"{"license":"MIT","licenses":[{"type":"GPL-3.0-only"}]}"#),
+            DeclaredLicense::Expression("MIT".into())
+        );
+    }
+}

@@ -1,11 +1,14 @@
 //! The interface every package-manager reader implements.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
 
 use crate::model::{Ecosystem, RawDependency};
 
 pub mod cargo;
+pub mod npm;
 pub mod nuget;
 
 /// Reads one ecosystem's lockfile and local cache and reports what each
@@ -51,6 +54,41 @@ pub enum ReadError {
     /// The folder looked like a project, but no project files were found in it.
     #[error("no project files found under {}", .path.display())]
     NoProjects { path: PathBuf },
+}
+
+/// Reads a text file, refusing files larger than `limit` bytes. The error is
+/// the reason, ready for `DeclaredLicense::Unreadable`.
+pub(crate) fn read_limited(path: &Path, limit: u64) -> Result<String, String> {
+    let file = fs::File::open(path).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => format!("no {} in the package folder", file_name(path)),
+        _ => format!("could not read {}: {error}", path.display()),
+    })?;
+    let mut text = String::new();
+    file.take(limit + 1)
+        .read_to_string(&mut text)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    if text.len() as u64 > limit {
+        return Err(format!("{} is larger than {limit} bytes", file_name(path)));
+    }
+    Ok(text)
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// A license file path written in package metadata (a `.nuspec`, a
+/// `package.json`) as a relative path, if it stays inside the package folder. Backslashes count as separators, because
+/// packages built on Windows may use them.
+pub(crate) fn relative_inside(value: &str) -> Option<PathBuf> {
+    let unified = value.replace('\\', "/");
+    let path = Path::new(&unified);
+    let inside = path
+        .components()
+        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
+    inside.then(|| path.to_path_buf())
 }
 
 /// Where a package cache lives: the environment variable `variable` if it is

@@ -3,15 +3,17 @@
 An MCP server that checks the licenses of your project's dependencies, offline.
 
 licheck reads license data from the package caches already on your machine
-(`~/.cargo/registry`, `~/.nuget/packages`), so your code and dependency list
-never leave it. It ships as a single binary with no Node or Python runtime.
+(`~/.cargo/registry`, `~/.nuget/packages`, a project's `node_modules`), so
+your code and dependency list never leave it. It ships as a single binary with
+no Node or Python runtime.
 
 ## Status
 
 Early, but usable: the MCP server has one tool, `check_licenses`, that checks
-a Cargo or NuGet project against your team's policy. See [Use it](#use-it).
+a Cargo, NuGet or npm project against your team's policy. See
+[Use it](#use-it).
 
-A check has these parts. Two **readers** each read a project's exact
+A check has these parts. Three **readers** each read a project's exact
 dependency list and the local package cache, and report what each dependency
 declares about its license:
 
@@ -35,6 +37,15 @@ uses `UseArtifactsOutput`), and looks packages up in the NuGet packages folder.
 Every target framework and runtime is included, and the solution's own
 projects are left out. Legacy `packages.config` projects are not supported
 yet; licheck reports them instead of skipping them.
+
+**npm:** reads `package-lock.json` (or `npm-shrinkwrap.json`, lockfile version
+2 or 3) and the installed packages in the project's `node_modules`, so run
+`npm ci` first. Each installed `package.json` must match the version the
+lockfile locks. The lockfile's own copy of the license is not used, since
+lockfiles are rarely reviewed. `"UNLICENSED"` is npm's word for proprietary
+and goes to review; it is never read as the Unlicense. Optional packages for
+other platforms are never installed, so they show as not in cache. Yarn, pnpm
+and npm 6 lockfiles are reported as not supported yet.
 
 **License text:** what a package declares is turned into an SPDX expression
 where that can be done exactly. Letter case is corrected (`mit` becomes
@@ -62,7 +73,7 @@ cleaned up after upgrades. The result comes as a short text summary and as
 structured data. Without a policy file, it lists the licenses your
 dependencies declare, as a starting point for writing one.
 
-Next: npm.
+Next: yarn and pnpm lockfiles, and legacy NuGet `packages.config`.
 
 A guiding rule: an unknown or guessed license is never passed silently. When
 licheck can't tell, it says so.
@@ -94,8 +105,9 @@ followed by the packages to look at, and the full report as structured data.
 
 If packages are reported as not in the cache, the report says how to get
 them: `cargo fetch --locked` downloads crates for every platform (Cargo
-skips the ones your machine doesn't need), and `dotnet restore` fills the
-NuGet packages folder. licheck itself never downloads anything.
+skips the ones your machine doesn't need), `dotnet restore` fills the
+NuGet packages folder, and `npm ci` fills `node_modules`. licheck itself
+never downloads anything.
 
 After rebuilding licheck, restart the client so it starts the new binary.
 
@@ -143,7 +155,8 @@ They read the local caches (`CARGO_HOME` or `~/.cargo`; `NUGET_PACKAGES` or
 dependency to stderr.
 
 Expect some "not in cache" lines until you run `cargo fetch --locked` or
-`dotnet restore`; see [Use it](#use-it).
+`dotnet restore`; see [Use it](#use-it). There is no example for npm yet;
+use `check_licenses`.
 
 ## Development
 

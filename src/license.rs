@@ -86,6 +86,16 @@ pub fn normalize(declared: &DeclaredLicense) -> LicenseStatus {
 }
 
 fn expression_status(raw: &str) -> LicenseStatus {
+    // npm's way of saying "no license granted". It is not the Unlicense,
+    // which grants everything, so it must never be read as that.
+    if raw.trim().eq_ignore_ascii_case("UNLICENSED") {
+        return LicenseStatus::NotSpdx {
+            raw: raw.to_string(),
+            reason: "UNLICENSED means the author grants no license (proprietary); \
+                     it is not the Unlicense"
+                .to_string(),
+        };
+    }
     match parse_expression(raw) {
         Ok((expression, notes)) => LicenseStatus::Spdx { expression, notes },
         Err(reason) => LicenseStatus::NotSpdx {
@@ -261,6 +271,23 @@ fn percent_decode(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unlicensed_is_proprietary_never_the_unlicense() {
+        for raw in ["UNLICENSED", "unlicensed", " UNLICENSED "] {
+            match normalize(&DeclaredLicense::Expression(raw.to_string())) {
+                LicenseStatus::NotSpdx { reason, .. } => {
+                    assert!(reason.contains("proprietary"), "{raw}: {reason}")
+                }
+                other => panic!("{raw}: expected NotSpdx, got {other:?}"),
+            }
+        }
+        // The Unlicense itself is still a valid SPDX license.
+        assert!(matches!(
+            normalize(&DeclaredLicense::Expression("Unlicense".to_string())),
+            LicenseStatus::Spdx { .. }
+        ));
+    }
 
     fn spdx(raw: &str) -> (String, Vec<Note>) {
         parse_expression(raw).unwrap_or_else(|reason| panic!("{raw}: {reason}"))

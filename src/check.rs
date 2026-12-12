@@ -30,7 +30,7 @@ pub struct CheckOptions {
 /// Why no report could be made at all.
 #[derive(Debug, thiserror::Error)]
 pub enum CheckError {
-    #[error("no supported project found in {} (looked for Cargo and NuGet projects)", .path.display())]
+    #[error("no supported project found in {} (looked for Cargo, NuGet and npm projects)", .path.display())]
     NoSupportedProject { path: PathBuf },
     /// An invalid policy file stops the check: falling back to "no policy"
     /// would hide that the team's policy is broken.
@@ -316,6 +316,11 @@ fn download_hint(ecosystem: Ecosystem) -> &'static str {
             "Some packages aren't in the NuGet packages folder. Run `dotnet restore`, \
              then check again."
         }
+        Ecosystem::Npm => {
+            "Some packages aren't installed in node_modules. Run `npm ci` in the \
+             project, then check again. Optional packages for other platforms are \
+             never installed here; a pinned package exception can accept them."
+        }
     }
 }
 
@@ -555,6 +560,7 @@ fn ecosystem_name(ecosystem: Ecosystem) -> &'static str {
     match ecosystem {
         Ecosystem::Cargo => "cargo",
         Ecosystem::NuGet => "nuget",
+        Ecosystem::Npm => "npm",
     }
 }
 

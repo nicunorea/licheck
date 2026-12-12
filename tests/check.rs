@@ -7,6 +7,7 @@ use licheck::check::{CheckError, CheckOptions, Outcome, Report, check};
 use licheck::model::Ecosystem;
 use licheck::readers::EcosystemReader;
 use licheck::readers::cargo::CargoReader;
+use licheck::readers::npm::NpmReader;
 use licheck::readers::nuget::NuGetReader;
 
 fn fixtures() -> PathBuf {
@@ -17,6 +18,7 @@ fn readers() -> Vec<Box<dyn EcosystemReader>> {
     vec![
         Box::new(CargoReader::new(fixtures().join("cargo/home"))),
         Box::new(NuGetReader::new(fixtures().join("nuget/packages"))),
+        Box::new(NpmReader::new()),
     ]
 }
 
@@ -262,6 +264,41 @@ fn an_exception_pinned_to_a_source_passes_only_that_package() {
     assert_eq!(report.unused_exceptions.len(), 1);
     assert!(
         text.contains("cargo fx-dual 1.0.0 (from sparse+https://old.example.com/index/)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_npm_project_is_checked_with_its_own_hint() {
+    let report = check(
+        &fixtures().join("npm/projects/basic"),
+        &readers(),
+        CheckOptions::default(),
+    )
+    .expect("report");
+    assert_eq!(report.ecosystems.len(), 1);
+    assert_eq!(report.ecosystems[0].ecosystem, Ecosystem::Npm);
+    assert_eq!(report.ecosystems[0].packages, 14);
+    // UNLICENSED goes to "needs a decision" with the proprietary reason.
+    let unlicensed = report
+        .needs_decision
+        .iter()
+        .find(|package| package.name == "fx-unlicensed")
+        .expect("fx-unlicensed");
+    assert!(
+        unlicensed
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("proprietary")
+    );
+    // The package that isn't installed gets the npm ci hint.
+    assert_eq!(report.hints.len(), 1);
+    assert!(report.hints[0].message.contains("npm ci"));
+    // A package from npmjs.org is listed without its source.
+    let text = report.to_text();
+    assert!(
+        text.contains("npm fx-not-installed 1.0.0  unknown"),
         "{text}"
     );
 }

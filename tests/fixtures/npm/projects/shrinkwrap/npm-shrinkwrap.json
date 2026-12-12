@@ -1,0 +1,14 @@
+{
+  "lockfileVersion": 3,
+  "packages": {
+    "": {
+      "name": "fx-shrinkwrap",
+      "version": "1.0.0"
+    },
+    "node_modules/fx-from-shrinkwrap": {
+      "version": "1.0.0",
+      "resolved": "https://registry.npmjs.org/fx-from-shrinkwrap/-/fx-from-shrinkwrap-1.0.0.tgz",
+      "integrity": "sha512-fixture"
+    }
+  }
+}
