@@ -186,6 +186,48 @@ fn assets_file_is_used_without_a_lock_file() {
     assert_eq!(deps.len(), 2);
 }
 
+#[test]
+fn restore_output_in_the_artifacts_layout_is_read() {
+    // UseArtifactsOutput: restore wrote artifacts/obj/Fx.Artifacts/ at the
+    // repo root, two folders above the project, and no obj/ next to it.
+    let deps = read_project("artifacts");
+    assert_eq!(
+        declared(&deps, "Fx.Expression"),
+        DeclaredLicense::Expression("MIT OR Apache-2.0".to_string())
+    );
+    assert_eq!(declared(&deps, "Fx.Missing"), DeclaredLicense::Missing);
+    assert_eq!(deps.len(), 2);
+}
+
+#[test]
+fn artifacts_folder_above_the_checked_folder_is_not_used() {
+    // Checking only src/: the artifacts folder is one level up, outside
+    // what was asked for, so it isn't read.
+    match reader().read(&project("artifacts").join("src")) {
+        Err(ReadError::MissingLockfile { hint, .. }) => {
+            assert!(
+                hint.contains("artifacts/obj/<project>/project.assets.json"),
+                "{hint}"
+            );
+        }
+        other => panic!("expected MissingLockfile, got {other:?}"),
+    }
+}
+
+#[test]
+fn assets_file_written_for_another_project_is_an_error() {
+    match reader().read(&project("assets-renamed")) {
+        Err(error @ ReadError::Parse { .. }) => {
+            let message = error.to_string();
+            assert!(
+                message.contains("written for project OldName, not Renamed"),
+                "{message}"
+            );
+        }
+        other => panic!("expected a parse error, got {other:?}"),
+    }
+}
+
 // --- solution --------------------------------------------------------------
 
 #[test]

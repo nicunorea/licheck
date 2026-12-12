@@ -1,0 +1,24 @@
+{
+  "version": 3,
+  "targets": {
+    "net10.0": {}
+  },
+  "libraries": {
+    "Fx.Expression/1.0.0": {
+      "type": "package",
+      "path": "fx.expression/1.0.0"
+    }
+  },
+  "projectFileDependencyGroups": {
+    "net10.0": []
+  },
+  "packageFolders": {
+    "/home/fixture/.nuget/packages/": {}
+  },
+  "project": {
+    "version": "1.0.0",
+    "restore": {
+      "projectName": "OldName"
+    }
+  }
+}

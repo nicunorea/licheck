@@ -107,7 +107,7 @@ impl EcosystemReader for NuGetReader {
         let mut seen = HashSet::new();
         let mut deps = Vec::new();
         for project_file in &project_files {
-            for (id, version) in locked_packages(project_file)? {
+            for (id, version) in locked_packages(project_file, project)? {
                 if !seen.insert((id.to_lowercase(), version.to_lowercase())) {
                     continue;
                 }
@@ -156,17 +156,25 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 }
 
 /// The `(id, version)` of every package one project depends on, from its
-/// `packages.lock.json`, or else its `obj/project.assets.json`. The project's
-/// own project references are left out.
-fn locked_packages(project_file: &Path) -> Result<Vec<(String, String)>, ReadError> {
+/// `packages.lock.json`, or else its restore output `project.assets.json`.
+/// The project's own project references are left out. `root` is the folder
+/// being checked: the artifacts folder is looked for up to it, not beyond.
+fn locked_packages(project_file: &Path, root: &Path) -> Result<Vec<(String, String)>, ReadError> {
     let dir = project_file.parent().unwrap_or(Path::new("."));
     let lock_path = dir.join("packages.lock.json");
     if lock_path.is_file() {
         return lock_file_packages(&lock_path);
     }
-    let assets_path = dir.join("obj").join("project.assets.json");
-    if assets_path.is_file() {
-        return assets_file_packages(&assets_path);
+    let project_name = project_file
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or_default();
+    let candidates = [
+        Some(dir.join("obj").join("project.assets.json")),
+        artifacts_assets_file(dir, root, project_name),
+    ];
+    if let Some(assets_path) = newest_file(candidates.into_iter().flatten()) {
+        return assets_file_packages(&assets_path, project_name);
     }
     let config_path = dir.join("packages.config");
     if config_path.is_file() {
@@ -177,8 +185,54 @@ fn locked_packages(project_file: &Path) -> Result<Vec<(String, String)>, ReadErr
     }
     Err(ReadError::MissingLockfile {
         path: lock_path,
-        hint: "run `dotnet restore` to create obj/project.assets.json",
+        hint: "run `dotnet restore`; licheck reads obj/project.assets.json, \
+               artifacts/obj/<project>/project.assets.json (UseArtifactsOutput), \
+               or a packages.lock.json next to the project",
     })
+}
+
+/// The restore output in the .NET artifacts layout (`UseArtifactsOutput`):
+/// `artifacts/obj/<project name>/project.assets.json`, where `artifacts` sits
+/// next to the `Directory.Build.props` that turned it on. Looks in the
+/// project's folder and each parent up to `root`, nearest first. A custom
+/// `ArtifactsPath` elsewhere is not found.
+fn artifacts_assets_file(dir: &Path, root: &Path, project_name: &str) -> Option<PathBuf> {
+    if project_name.is_empty() {
+        return None;
+    }
+    for folder in dir.ancestors() {
+        let candidate = folder
+            .join("artifacts")
+            .join("obj")
+            .join(project_name)
+            .join("project.assets.json");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if folder == root || !folder.starts_with(root) {
+            break;
+        }
+    }
+    None
+}
+
+/// The most recently written of the files that exist. Restore rewrites its
+/// output each time, so after a switch to the artifacts layout the old
+/// `obj` copy is the older one. On a tie, or if a date can't be read, the
+/// first file wins.
+fn newest_file(paths: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    let mut newest: Option<(PathBuf, Option<std::time::SystemTime>)> = None;
+    for path in paths.filter(|path| path.is_file()) {
+        let modified = fs::metadata(&path).and_then(|meta| meta.modified()).ok();
+        let newer = match &newest {
+            None => true,
+            Some((_, best)) => matches!((modified, best), (Some(this), Some(best)) if this > *best),
+        };
+        if newer {
+            newest = Some((path, modified));
+        }
+    }
+    newest.map(|(path, _)| path)
 }
 
 /// `packages.lock.json`: target framework (or "framework/runtime") → package id → entry.
@@ -222,12 +276,25 @@ fn lock_file_packages(path: &Path) -> Result<Vec<(String, String)>, ReadError> {
     Ok(packages)
 }
 
-/// `obj/project.assets.json`: the parts licheck needs.
+/// `project.assets.json`: the parts licheck needs.
 #[derive(Debug, Deserialize)]
 struct AssetsFile {
     version: u32,
     #[serde(default)]
     libraries: BTreeMap<String, AssetsLibrary>,
+    #[serde(default)]
+    project: Option<AssetsProject>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AssetsProject {
+    restore: Option<AssetsRestore>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AssetsRestore {
+    #[serde(rename = "projectName")]
+    project_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -236,12 +303,29 @@ struct AssetsLibrary {
     kind: String,
 }
 
-fn assets_file_packages(path: &Path) -> Result<Vec<(String, String)>, ReadError> {
+/// Reads an assets file, checking it was written for `project_name`: a file
+/// left from another project (e.g. a renamed one) is an error, not read.
+fn assets_file_packages(
+    path: &Path,
+    project_name: &str,
+) -> Result<Vec<(String, String)>, ReadError> {
     let assets: AssetsFile = read_json(path)?;
     if assets.version != 3 {
         return Err(parse_error(
             path,
             format!("unsupported assets file version {}", assets.version),
+        ));
+    }
+    let recorded = assets
+        .project
+        .and_then(|project| project.restore)
+        .and_then(|restore| restore.project_name);
+    if let Some(recorded) = recorded
+        && !recorded.eq_ignore_ascii_case(project_name)
+    {
+        return Err(parse_error(
+            path,
+            format!("written for project {recorded}, not {project_name}; run `dotnet restore`"),
         ));
     }
     let mut packages = Vec::new();
@@ -442,6 +526,33 @@ fn parse_error(path: &Path, message: String) -> ReadError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newest_file_picks_the_most_recently_written() {
+        use std::time::{Duration, SystemTime};
+        // Dates can't be kept in git, so this test makes its own files in a
+        // fresh temporary folder instead of using fixtures.
+        let dir = std::env::temp_dir().join(format!("licheck-newest-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("temp folder");
+        let older = dir.join("obj.json");
+        let newer = dir.join("artifacts.json");
+        let missing = dir.join("missing.json");
+        let now = SystemTime::now();
+        for (path, age) in [(&older, 3600), (&newer, 60)] {
+            fs::write(path, "{}").expect("write");
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .and_then(|file| file.set_modified(now - Duration::from_secs(age)))
+                .expect("set date");
+        }
+        let pick = |paths: Vec<&PathBuf>| newest_file(paths.into_iter().cloned());
+        assert_eq!(pick(vec![&older, &newer]), Some(newer.clone()));
+        assert_eq!(pick(vec![&newer, &older]), Some(newer.clone()));
+        assert_eq!(pick(vec![&missing, &older]), Some(older.clone()));
+        assert_eq!(pick(vec![&missing]), None);
+        fs::remove_dir_all(&dir).expect("clean up");
+    }
 
     #[test]
     fn normalize_version_matches_nuget_folder_names() {
