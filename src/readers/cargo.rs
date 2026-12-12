@@ -335,14 +335,22 @@ fn git_license(
                 continue;
             }
             let crate_dir = manifest_path.parent().unwrap_or(checkout);
-            results.push(git_declared(&found, crate_dir, checkout));
+            let root = workspace_root(crate_dir, checkout);
+            // Cargo only builds a crate whose version matches the lockfile, so a copy
+            // with another version (e.g. a vendored one) can't be it. A version
+            // licheck can't work out keeps the copy in the running.
+            if git_version(&found, root.as_ref()).is_some_and(|version| version != package.version)
+            {
+                continue;
+            }
+            results.push(git_declared(&found, crate_dir, root.as_ref()));
         }
     }
 
     match results.as_slice() {
         [] => DeclaredLicense::Unreadable(format!(
-            "no readable crate named {} in the checkout of {url} at {commit}",
-            package.name
+            "no readable crate named {} {} in the checkout of {url} at {commit}",
+            package.name, package.version
         )),
         [first, rest @ ..] if rest.iter().all(|other| other == first) => first.clone(),
         _ => DeclaredLicense::Unreadable(format!(
@@ -377,16 +385,32 @@ fn find_manifests(dir: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
+/// A git crate's version, following `version.workspace = true` to the
+/// workspace root. No `version` field means "0.0.0", as in Cargo 1.75 and
+/// later. `None` if the version can't be worked out.
+fn git_version(package: &GitPackage, root: Option<&WorkspaceRoot>) -> Option<String> {
+    match &package.version {
+        None => Some("0.0.0".to_string()),
+        Some(MaybeInherited::Value(version)) => Some(version.clone()),
+        Some(MaybeInherited::Inherited { workspace: true }) => {
+            root.and_then(|root| root.version.clone())
+        }
+        Some(MaybeInherited::Inherited { workspace: false }) => None,
+    }
+}
+
 /// Resolves a git crate's license fields, taking inherited values from the
 /// workspace root, then applies the same rules as for registry packages.
-fn git_declared(package: &GitPackage, crate_dir: &Path, checkout: &Path) -> DeclaredLicense {
-    let root = workspace_root(crate_dir, checkout);
-
+fn git_declared(
+    package: &GitPackage,
+    crate_dir: &Path,
+    root: Option<&WorkspaceRoot>,
+) -> DeclaredLicense {
     let license = match &package.license {
         None => None,
         Some(MaybeInherited::Value(value)) => Some(value.clone()),
         Some(MaybeInherited::Inherited { workspace: true }) => {
-            match root.as_ref().and_then(|root| root.license.clone()) {
+            match root.and_then(|root| root.license.clone()) {
                 Some(value) => Some(value),
                 None => {
                     return DeclaredLicense::Unreadable(
@@ -404,7 +428,7 @@ fn git_declared(package: &GitPackage, crate_dir: &Path, checkout: &Path) -> Decl
     let (license_file, file_base) = match &package.license_file {
         None => (None, crate_dir.to_path_buf()),
         Some(MaybeInherited::Value(file)) => (Some(file.clone()), crate_dir.to_path_buf()),
-        Some(MaybeInherited::Inherited { workspace: true }) => match &root {
+        Some(MaybeInherited::Inherited { workspace: true }) => match root {
             Some(WorkspaceRoot {
                 dir,
                 license_file: Some(file),
@@ -428,6 +452,7 @@ fn git_declared(package: &GitPackage, crate_dir: &Path, checkout: &Path) -> Decl
 /// The values a workspace root shares through `[workspace.package]`.
 struct WorkspaceRoot {
     dir: PathBuf,
+    version: Option<String>,
     license: Option<String>,
     license_file: Option<String>,
 }
@@ -445,6 +470,7 @@ fn workspace_root(crate_dir: &Path, checkout: &Path) -> Option<WorkspaceRoot> {
             let shared = workspace.package.unwrap_or_default();
             return Some(WorkspaceRoot {
                 dir: dir.to_path_buf(),
+                version: shared.version,
                 license: shared.license,
                 license_file: shared.license_file,
             });
@@ -456,8 +482,9 @@ fn workspace_root(crate_dir: &Path, checkout: &Path) -> Option<WorkspaceRoot> {
     }
 }
 
-/// A license field in a `Cargo.toml` that Cargo has not normalized: either a
-/// value, or `{ workspace = true }` meaning "use the workspace root's value".
+/// A version or license field in a `Cargo.toml` that Cargo has not
+/// normalized: either a value, or `{ workspace = true }` meaning "use the
+/// workspace root's value".
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum MaybeInherited {
@@ -475,6 +502,7 @@ struct GitManifest {
 #[derive(Debug, Deserialize)]
 struct GitPackage {
     name: String,
+    version: Option<MaybeInherited>,
     license: Option<MaybeInherited>,
     #[serde(rename = "license-file")]
     license_file: Option<MaybeInherited>,
@@ -488,6 +516,7 @@ struct GitWorkspace {
 /// `[workspace.package]`: values member crates can inherit.
 #[derive(Debug, Default, Deserialize)]
 struct WorkspacePackage {
+    version: Option<String>,
     license: Option<String>,
     #[serde(rename = "license-file")]
     license_file: Option<String>,

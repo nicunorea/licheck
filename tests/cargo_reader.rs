@@ -343,8 +343,8 @@ fn git_inheritance_without_root_license_is_unreadable() {
 
 #[test]
 fn same_named_crates_with_different_licenses_in_checkout_are_unreadable() {
-    // `crates/` and `vendor/` both hold an `fx-git-twice`. licheck can't tell
-    // which one Cargo built, so it must not pick one.
+    // `crates/` and `vendor/` both hold an `fx-git-twice` 0.3.0. licheck
+    // can't tell which one Cargo built, so it must not pick one.
     let deps = read_project("git");
     let reason = unreadable_reason(declared(&deps, "fx-git-twice"));
     assert!(
@@ -358,4 +358,15 @@ fn git_license_with_workspace_false_is_unreadable() {
     let deps = read_project("git");
     let reason = unreadable_reason(declared(&deps, "fx-git-noinherit"));
     assert!(reason.contains("workspace = false"), "reason: {reason}");
+}
+
+#[test]
+fn vendored_copy_with_other_version_is_ignored() {
+    // `crates/` has fx-git-vendored 0.3.0 (inherited from the workspace),
+    // `vendor/` an older 0.1.0 with another license. The lockfile asks for 0.3.0.
+    let deps = read_project("git");
+    assert_eq!(
+        declared(&deps, "fx-git-vendored"),
+        DeclaredLicense::Expression("MIT".to_string())
+    );
 }

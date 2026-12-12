@@ -1,0 +1,6 @@
+[package]
+name = "fx-git-vendored"
+version = "0.1.0"
+description = "licheck test fixture: older vendored copy, other license"
+license = "Apache-2.0"
+edition = "2021"

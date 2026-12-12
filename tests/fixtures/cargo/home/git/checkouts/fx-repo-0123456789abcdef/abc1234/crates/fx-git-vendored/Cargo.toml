@@ -1,0 +1,7 @@
+[package]
+name = "fx-git-vendored"
+version.workspace = true
+description = "licheck test fixture: the real crate, version from the workspace"
+repository.workspace = true
+license = "MIT"
+edition.workspace = true
