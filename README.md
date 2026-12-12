@@ -8,13 +8,12 @@ never leave it. It ships as a single binary with no Node or Python runtime.
 
 ## Status
 
-Early, and not yet usable as a license checker: the MCP server still only has
-a `hello` tool that proves the wiring works.
+Early, but usable: the MCP server has one tool, `check_licenses`, that checks
+a Cargo or NuGet project against your team's policy. See [Use it](#use-it).
 
-What exists so far is the library code behind a check, not yet exposed as an
-MCP tool. Two **readers** each read a project's exact dependency list and the
-local package cache, and report what each dependency declares about its
-license:
+A check has these parts. Two **readers** each read a project's exact
+dependency list and the local package cache, and report what each dependency
+declares about its license:
 
 - a license expression, as written (e.g. `MIT OR Apache-2.0`)
 - a license file only
@@ -62,7 +61,7 @@ cleaned up after upgrades. The result comes as a short text summary and as
 structured data. Without a policy file, it lists the licenses your
 dependencies declare, as a starting point for writing one.
 
-Next: an MCP tool that runs the check. npm after that.
+Next: npm.
 
 A guiding rule: an unknown or guessed license is never passed silently. When
 licheck can't tell, it says so.
@@ -73,19 +72,31 @@ licheck can't tell, it says so.
 
 The binary ends up in `target/release/licheck`.
 
-## Try the readers
+## Use it
 
-    cargo run --example read_cargo -- /path/to/a/rust/project
-    cargo run --example read_nuget -- /path/to/a/dotnet/solution
+licheck runs as a local MCP server over stdio. For Claude Desktop, add this
+to `claude_desktop_config.json` (quit the app first), using your own path:
 
-They read the local caches (`CARGO_HOME` or `~/.cargo`; `NUGET_PACKAGES` or
-`~/.nuget/packages`), make no network calls, and print one line per
-dependency to stderr.
+    "mcpServers": {
+      "licheck": { "command": "/path/to/licheck/target/release/licheck" }
+    }
 
-Expect some "not in cache" lines: lock files list dependencies for every
-platform or runtime, but only the ones your machine needs get downloaded.
-If the NuGet reader says a project has no lock file, run `dotnet restore`
-in it first.
+Then ask, for example, "check the licenses of /path/to/my/project". The tool
+takes the project folder's absolute path, and `list_passed` to list every
+passed package instead of counts per license. It returns a summary like
+
+    licheck: NEEDS REVIEW (5 packages: cargo 5)
+    1 package needs a decision and 1 could not be checked; nothing passes
+    without an explicit allow.
+
+followed by the packages to look at, and the full report as structured data.
+
+If packages are reported as not in the cache, the report says how to get
+them: `cargo fetch --locked` downloads crates for every platform (Cargo
+skips the ones your machine doesn't need), and `dotnet restore` fills the
+NuGet packages folder. licheck itself never downloads anything.
+
+After rebuilding licheck, restart the client so it starts the new binary.
 
 ## Policy file
 
@@ -107,15 +118,20 @@ in it first.
 - An exception accepts one package at one exact version, with the reason on
   record. When the package is upgraded, it comes back to review.
 
-The policy isn't applied by any command yet; the MCP tool will use it.
+`check_licenses` reads `licheck.toml` from the folder you check. An invalid
+file is reported as an error, never ignored.
 
-## Use with Claude Desktop
+## Try the readers on their own
 
-Add this to `claude_desktop_config.json` (quit the app first), using your own path:
+    cargo run --example read_cargo -- /path/to/a/rust/project
+    cargo run --example read_nuget -- /path/to/a/dotnet/solution
 
-    "mcpServers": {
-      "licheck": { "command": "/path/to/licheck/target/release/licheck" }
-    }
+They read the local caches (`CARGO_HOME` or `~/.cargo`; `NUGET_PACKAGES` or
+`~/.nuget/packages`), make no network calls, and print one line per
+dependency to stderr.
+
+Expect some "not in cache" lines until you run `cargo fetch --locked` or
+`dotnet restore`; see [Use it](#use-it).
 
 ## Development
 
