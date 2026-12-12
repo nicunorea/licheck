@@ -257,7 +257,10 @@ fn registry_license(registry_dirs: &[PathBuf], package: &LockedPackage) -> Decla
     for registry in registry_dirs {
         let package_dir = registry.join(&folder);
         let manifest = package_dir.join("Cargo.toml");
-        if manifest.is_file() {
+        // Cargo writes `.cargo-ok` after unpacking a crate. Without it the
+        // unpacking didn't finish, so the copy doesn't count. Any content is
+        // accepted: older Cargo versions wrote an empty file or "ok".
+        if manifest.is_file() && package_dir.join(".cargo-ok").is_file() {
             match read_toml::<PackageManifest>(&manifest) {
                 Ok(parsed) => copies.push((package_dir, parsed.package)),
                 Err(error) => return DeclaredLicense::Unreadable(error.to_string()),

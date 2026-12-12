@@ -18,3 +18,4 @@ fx-public-only = "1.0.0"
 fx-same-twice = "1.0.0"
 fx-shadowed = { version = "1.0.0", registry = "acme" }
 fx-slash = "1.0.0"
+fx-unfinished = "1.0.0"

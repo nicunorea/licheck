@@ -112,8 +112,19 @@ fn corrupt_manifest_is_unreadable_and_the_rest_is_still_read() {
     let deps = read_project("registry");
     let reason = unreadable_reason(declared(&deps, "fx-corrupt"));
     assert!(reason.contains("could not parse"), "reason: {reason}");
-    // 17 locked packages minus the project itself.
-    assert_eq!(deps.len(), 16);
+    // 18 locked packages minus the project itself.
+    assert_eq!(deps.len(), 17);
+}
+
+#[test]
+fn crate_without_cargo_ok_is_not_in_cache() {
+    // The manifest is readable and declares MIT, but Cargo never finished
+    // unpacking the crate, so licheck doesn't trust it.
+    let deps = read_project("registry");
+    assert_eq!(
+        declared(&deps, "fx-unfinished"),
+        DeclaredLicense::NotInCache
+    );
 }
 
 #[test]

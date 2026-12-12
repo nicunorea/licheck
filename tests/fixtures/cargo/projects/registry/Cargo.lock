@@ -97,6 +97,7 @@ dependencies = [
  "fx-same-twice",
  "fx-shadowed",
  "fx-slash",
+ "fx-unfinished",
 ]
 
 [[package]]
@@ -116,3 +117,9 @@ name = "fx-slash"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "081c98ec1058f0fe350b97c1778371379475335c5f7bce0f8c7b0f842c14631e"
+
+[[package]]
+name = "fx-unfinished"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000000"
