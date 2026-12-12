@@ -113,11 +113,22 @@ After rebuilding licheck, restart the client so it starts the new binary.
     version = "0.17.8"
     reason = "License text reviewed by hand on 2026-12-01"
 
+    [[exception]]
+    ecosystem = "cargo"
+    name = "acme-auth"
+    version = "2.1.0"
+    source = "sparse+https://crates.acme.example/index/"
+    reason = "Our own internal crate"
+
 - Licenses are SPDX ids in their official spelling. A misspelled or unknown
   id is an error, not a silent mismatch.
 - `OR` passes if any choice is allowed; `AND` needs every part allowed.
 - An exception accepts one package at one exact version, with the reason on
   record. When the package is upgraded, it comes back to review.
+- `source` pins an exception to where the package comes from, as the report
+  shows it. Pin your private packages: otherwise a same-named package from a
+  public registry would pass on their exception. The report names a
+  package's source whenever it isn't crates.io or nuget.org.
 
 `check_licenses` reads `licheck.toml` from the folder you check. An invalid
 file is reported as an error, never ignored.

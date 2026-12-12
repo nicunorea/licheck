@@ -41,5 +41,60 @@ pub struct RawDependency {
     pub name: String,
     pub version: String,
     pub ecosystem: Ecosystem,
+    /// Where the package came from, exactly as the tool recorded it: the
+    /// `source` line in Cargo.lock (e.g.
+    /// `registry+https://github.com/rust-lang/crates.io-index`), or the feed
+    /// in NuGet's `.nupkg.metadata`. `None` for path dependencies and for
+    /// NuGet packages that aren't in the cache.
+    pub source: Option<String>,
     pub declared: DeclaredLicense,
+}
+
+/// The public registries, as they appear in `RawDependency::source`. A
+/// report mentions a package's source only when it isn't one of these, so
+/// an unusual source stands out.
+const PUBLIC_SOURCES: [(Ecosystem, &str); 3] = [
+    (
+        Ecosystem::Cargo,
+        "registry+https://github.com/rust-lang/crates.io-index",
+    ),
+    (Ecosystem::Cargo, "sparse+https://index.crates.io/"),
+    (Ecosystem::NuGet, "https://api.nuget.org/v3/index.json"),
+];
+
+/// True if `source` is the public registry of `ecosystem`.
+pub fn is_public_source(ecosystem: Ecosystem, source: &str) -> bool {
+    PUBLIC_SOURCES.iter().any(|(public_ecosystem, public)| {
+        *public_ecosystem == ecosystem && public.eq_ignore_ascii_case(source)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_sources_are_recognized_per_ecosystem() {
+        assert!(is_public_source(
+            Ecosystem::Cargo,
+            "registry+https://github.com/rust-lang/crates.io-index"
+        ));
+        assert!(is_public_source(
+            Ecosystem::Cargo,
+            "sparse+https://index.crates.io/"
+        ));
+        assert!(is_public_source(
+            Ecosystem::NuGet,
+            "https://api.nuget.org/v3/index.json"
+        ));
+        assert!(!is_public_source(
+            Ecosystem::Cargo,
+            "sparse+https://example.com/index/"
+        ));
+        // nuget.org is not a Cargo registry.
+        assert!(!is_public_source(
+            Ecosystem::Cargo,
+            "https://api.nuget.org/v3/index.json"
+        ));
+    }
 }

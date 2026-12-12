@@ -381,3 +381,59 @@ fn vendored_copy_with_other_version_is_ignored() {
         DeclaredLicense::Expression("MIT".to_string())
     );
 }
+
+#[test]
+fn sources_are_kept_as_written_in_the_lockfile() {
+    let deps = read_project("registry");
+    let source = |name: &str| {
+        deps.iter()
+            .find(|dep| dep.name == name)
+            .and_then(|dep| dep.source.clone())
+    };
+    assert_eq!(
+        source("fx-expression").as_deref(),
+        Some("registry+https://github.com/rust-lang/crates.io-index")
+    );
+    assert_eq!(
+        source("fx-private").as_deref(),
+        Some("sparse+https://example.com/index/")
+    );
+    // A path dependency has no source line.
+    let workspace = read_project("workspace");
+    let shared = workspace
+        .iter()
+        .find(|dep| dep.name == "fx-shared")
+        .expect("fx-shared");
+    assert_eq!(shared.source, None);
+    // A git dependency keeps its full source, commit included.
+    let git = read_project("git");
+    assert!(git.iter().any(|dep| {
+        dep.source
+            .as_deref()
+            .is_some_and(|source| source.starts_with("git+") && source.contains('#'))
+    }));
+}
+
+#[test]
+fn same_crate_from_two_registries_is_two_dependencies() {
+    let deps = read_project("dual-source");
+    let mut dual: Vec<(Option<&str>, &DeclaredLicense)> = deps
+        .iter()
+        .filter(|dep| dep.name == "fx-dual")
+        .map(|dep| (dep.source.as_deref(), &dep.declared))
+        .collect();
+    dual.sort_by_key(|(source, _)| *source);
+    assert_eq!(
+        dual,
+        [
+            (
+                Some("registry+https://github.com/rust-lang/crates.io-index"),
+                &DeclaredLicense::Expression("MIT".to_string())
+            ),
+            (
+                Some("sparse+https://example.com/index/"),
+                &DeclaredLicense::Expression("LicenseRef-Acme-Internal".to_string())
+            ),
+        ]
+    );
+}

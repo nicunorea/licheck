@@ -230,3 +230,38 @@ fn the_summary_explains_the_outcome() {
         assert!(report.to_text().starts_with(&report.summary), "{project}");
     }
 }
+
+#[test]
+fn an_exception_pinned_to_a_source_passes_only_that_package() {
+    let report = report("dual-source");
+    // The private crate passes on its pinned exception, and the report says
+    // where it came from, since that isn't crates.io.
+    assert_eq!(report.passed.by_exception.len(), 1);
+    let private = &report.passed.by_exception[0];
+    assert_eq!(
+        private.source.as_deref(),
+        Some("sparse+https://example.com/index/")
+    );
+    // The same-named public crate doesn't: MIT isn't allowed here.
+    assert_eq!(names(&report.needs_decision), ["fx-dual"]);
+    assert_eq!(
+        report.needs_decision[0].source.as_deref(),
+        Some("registry+https://github.com/rust-lang/crates.io-index")
+    );
+    let text = report.to_text();
+    assert!(
+        text.contains("cargo fx-dual 1.0.0 (from sparse+https://example.com/index/) by exception"),
+        "{text}"
+    );
+    // A crates.io package is shown without its source.
+    assert!(
+        text.contains("  cargo fx-dual 1.0.0  MIT: MIT is not on the allow list"),
+        "{text}"
+    );
+    // The exception pinned to the old registry matches nothing.
+    assert_eq!(report.unused_exceptions.len(), 1);
+    assert!(
+        text.contains("cargo fx-dual 1.0.0 (from sparse+https://old.example.com/index/)"),
+        "{text}"
+    );
+}

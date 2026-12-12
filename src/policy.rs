@@ -62,6 +62,11 @@ struct PackageException {
     ecosystem: EcosystemName,
     name: String,
     version: String,
+    /// If given, the exception applies only to the package from this source,
+    /// as the report shows it. Pin private packages, so a same-named package
+    /// from a public registry doesn't pass on their exception.
+    #[serde(default)]
+    source: Option<String>,
     reason: String,
 }
 
@@ -137,6 +142,16 @@ impl Policy {
                     exception.name, exception.version
                 )));
             }
+            if exception
+                .source
+                .as_deref()
+                .is_some_and(|source| source.trim().is_empty())
+            {
+                return Err(ParseFailure::Invalid(format!(
+                    "the exception for {} {} has an empty source; leave it out to match any source",
+                    exception.name, exception.version
+                )));
+            }
         }
         Ok(Policy {
             allow: file.licenses.allow,
@@ -151,6 +166,7 @@ impl Policy {
         ecosystem: Ecosystem,
         name: &str,
         version: &str,
+        source: Option<&str>,
         status: &LicenseStatus,
     ) -> Verdict {
         // A package exception is a human decision about this exact version,
@@ -158,7 +174,7 @@ impl Policy {
         if let Some(exception) = self
             .exceptions
             .iter()
-            .find(|exception| exception.matches(ecosystem, name, version))
+            .find(|exception| exception.matches(ecosystem, name, version, source))
         {
             return Verdict::Pass {
                 exception: Some(exception.reason.clone()),
@@ -177,7 +193,7 @@ impl Policy {
     pub fn unused_exceptions<'a>(
         &self,
         ecosystems: &[Ecosystem],
-        packages: impl IntoIterator<Item = (Ecosystem, &'a str, &'a str)> + Clone,
+        packages: impl IntoIterator<Item = (Ecosystem, &'a str, &'a str, Option<&'a str>)> + Clone,
     ) -> Vec<UnusedException> {
         self.exceptions
             .iter()
@@ -186,12 +202,15 @@ impl Policy {
                 !packages
                     .clone()
                     .into_iter()
-                    .any(|(ecosystem, name, version)| exception.matches(ecosystem, name, version))
+                    .any(|(ecosystem, name, version, source)| {
+                        exception.matches(ecosystem, name, version, source)
+                    })
             })
             .map(|exception| UnusedException {
                 ecosystem: exception.ecosystem.into(),
                 name: exception.name.clone(),
                 version: exception.version.clone(),
+                source: exception.source.clone(),
                 reason: exception.reason.clone(),
             })
             .collect()
@@ -261,6 +280,7 @@ pub struct UnusedException {
     pub ecosystem: Ecosystem,
     pub name: String,
     pub version: String,
+    pub source: Option<String>,
     pub reason: String,
 }
 
@@ -298,13 +318,26 @@ enum ParseFailure {
 
 impl PackageException {
     /// NuGet ids and versions are case-insensitive; Cargo's are not.
-    fn matches(&self, ecosystem: Ecosystem, name: &str, version: &str) -> bool {
+    /// Without a `source` in the exception, any source matches.
+    fn matches(
+        &self,
+        ecosystem: Ecosystem,
+        name: &str,
+        version: &str,
+        source: Option<&str>,
+    ) -> bool {
         match (self.ecosystem, ecosystem) {
             (EcosystemName::Cargo, Ecosystem::Cargo) => {
-                self.name == name && self.version == version
+                self.name == name
+                    && self.version == version
+                    && self.source.as_deref().is_none_or(|pin| Some(pin) == source)
             }
             (EcosystemName::Nuget, Ecosystem::NuGet) => {
-                self.name.eq_ignore_ascii_case(name) && self.version.eq_ignore_ascii_case(version)
+                self.name.eq_ignore_ascii_case(name)
+                    && self.version.eq_ignore_ascii_case(version)
+                    && self.source.as_deref().is_none_or(|pin| {
+                        source.is_some_and(|source| pin.eq_ignore_ascii_case(source))
+                    })
             }
             _ => false,
         }
@@ -411,7 +444,7 @@ reason = "Commercial license, contract 42"
     /// The verdict for a Cargo package named "pkg" declaring `raw`.
     fn verdict(raw: &str) -> Verdict {
         let status = normalize(&DeclaredLicense::Expression(raw.to_string()));
-        policy().judge(Ecosystem::Cargo, "pkg", "1.0.0", &status)
+        policy().judge(Ecosystem::Cargo, "pkg", "1.0.0", None, &status)
     }
 
     fn is_pass(verdict: &Verdict) -> bool {
@@ -505,7 +538,13 @@ reason = "Commercial license, contract 42"
             DeclaredLicense::LocalPath,
             DeclaredLicense::Unreadable("broken".to_string()),
         ] {
-            let verdict = policy.judge(Ecosystem::Cargo, "pkg", "1.0.0", &normalize(&declared));
+            let verdict = policy.judge(
+                Ecosystem::Cargo,
+                "pkg",
+                "1.0.0",
+                None,
+                &normalize(&declared),
+            );
             assert!(
                 matches!(verdict, Verdict::Review { .. }),
                 "{declared:?}: {verdict:?}"
@@ -518,28 +557,28 @@ reason = "Commercial license, contract 42"
         let policy = policy();
         let missing = LicenseStatus::Missing;
         assert_eq!(
-            policy.judge(Ecosystem::Cargo, "ring", "0.17.8", &missing),
+            policy.judge(Ecosystem::Cargo, "ring", "0.17.8", None, &missing),
             Verdict::Pass {
                 exception: Some("Custom ISC-style license, reviewed 2026-12-01".to_string())
             }
         );
         assert!(matches!(
-            policy.judge(Ecosystem::Cargo, "ring", "0.17.9", &missing),
+            policy.judge(Ecosystem::Cargo, "ring", "0.17.9", None, &missing),
             Verdict::Review { .. }
         ));
         // Same name, other ecosystem: no match.
         assert!(matches!(
-            policy.judge(Ecosystem::NuGet, "ring", "0.17.8", &missing),
+            policy.judge(Ecosystem::NuGet, "ring", "0.17.8", None, &missing),
             Verdict::Review { .. }
         ));
         // NuGet names and versions match case-insensitively.
         assert!(matches!(
-            policy.judge(Ecosystem::NuGet, "acme.widgets", "2.0.0", &missing),
+            policy.judge(Ecosystem::NuGet, "acme.widgets", "2.0.0", None, &missing),
             Verdict::Pass { exception: Some(_) }
         ));
         // Cargo names do not.
         assert!(matches!(
-            policy.judge(Ecosystem::Cargo, "Ring", "0.17.8", &missing),
+            policy.judge(Ecosystem::Cargo, "Ring", "0.17.8", None, &missing),
             Verdict::Review { .. }
         ));
     }
@@ -549,8 +588,10 @@ reason = "Commercial license, contract 42"
         let policy = policy();
         // ring 0.17.9 was read, so the 0.17.8 exception is unused. NuGet
         // wasn't read, so its exception is not reported.
-        let unused =
-            policy.unused_exceptions(&[Ecosystem::Cargo], [(Ecosystem::Cargo, "ring", "0.17.9")]);
+        let unused = policy.unused_exceptions(
+            &[Ecosystem::Cargo],
+            [(Ecosystem::Cargo, "ring", "0.17.9", None)],
+        );
         assert_eq!(unused.len(), 1);
         assert_eq!(
             (unused[0].name.as_str(), unused[0].version.as_str()),
@@ -559,11 +600,58 @@ reason = "Commercial license, contract 42"
         let unused = policy.unused_exceptions(
             &[Ecosystem::Cargo, Ecosystem::NuGet],
             [
-                (Ecosystem::Cargo, "ring", "0.17.8"),
-                (Ecosystem::NuGet, "ACME.WIDGETS", "2.0.0"),
+                (Ecosystem::Cargo, "ring", "0.17.8", None),
+                (Ecosystem::NuGet, "ACME.WIDGETS", "2.0.0", None),
             ],
         );
         assert!(unused.is_empty(), "{unused:?}");
+    }
+
+    #[test]
+    fn exception_with_a_source_matches_only_that_source() {
+        let policy = Policy::parse(
+            "[[exception]]\necosystem = \"cargo\"\nname = \"acme-auth\"\nversion = \"1.0.0\"\n\
+             source = \"sparse+https://crates.acme.example/index/\"\nreason = \"internal\"\n\n\
+             [[exception]]\necosystem = \"nuget\"\nname = \"Acme.Auth\"\nversion = \"1.0.0\"\n\
+             source = \"https://pkgs.acme.example/nuget/v3/index.json\"\nreason = \"internal\"",
+        )
+        .unwrap_or_else(|_| panic!("policy should parse"));
+        let missing = LicenseStatus::Missing;
+        let passes = |ecosystem, name, source| {
+            matches!(
+                policy.judge(ecosystem, name, "1.0.0", source, &missing),
+                Verdict::Pass { .. }
+            )
+        };
+        assert!(passes(
+            Ecosystem::Cargo,
+            "acme-auth",
+            Some("sparse+https://crates.acme.example/index/")
+        ));
+        // The same name from crates.io, or with no source, doesn't pass.
+        assert!(!passes(
+            Ecosystem::Cargo,
+            "acme-auth",
+            Some("registry+https://github.com/rust-lang/crates.io-index")
+        ));
+        assert!(!passes(Ecosystem::Cargo, "acme-auth", None));
+        // NuGet compares the feed case-insensitively, like ids.
+        assert!(passes(
+            Ecosystem::NuGet,
+            "acme.auth",
+            Some("https://PKGS.acme.example/nuget/v3/index.json")
+        ));
+        assert!(!passes(
+            Ecosystem::NuGet,
+            "Acme.Auth",
+            Some("https://api.nuget.org/v3/index.json")
+        ));
+    }
+
+    #[test]
+    fn exception_with_an_empty_source_is_rejected() {
+        let text = "[[exception]]\necosystem = \"cargo\"\nname = \"x\"\nversion = \"1.0.0\"\nsource = \" \"\nreason = \"r\"";
+        assert!(invalid(text).contains("empty source"));
     }
 
     fn invalid(text: &str) -> String {
@@ -626,7 +714,7 @@ reason = "Commercial license, contract 42"
         let policy = Policy::parse("").unwrap_or_else(|_| panic!("empty file should parse"));
         let status = normalize(&DeclaredLicense::Expression("MIT".to_string()));
         assert!(matches!(
-            policy.judge(Ecosystem::Cargo, "pkg", "1.0.0", &status),
+            policy.judge(Ecosystem::Cargo, "pkg", "1.0.0", None, &status),
             Verdict::Review { .. }
         ));
     }

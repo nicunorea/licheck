@@ -1,0 +1,7 @@
+[package]
+edition = "2021"
+name = "fx-dual"
+version = "1.0.0"
+authors = ["licheck fixtures"]
+description = "licheck test fixture: the public crate with the same name as a private one"
+license = "MIT"

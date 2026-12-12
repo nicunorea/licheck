@@ -15,6 +15,9 @@ use crate::readers::{EcosystemReader, ReadError};
 /// Real `.nuspec` files are a few KB. Larger ones are not read.
 const MAX_NUSPEC_BYTES: u64 = 1024 * 1024;
 
+/// `.nupkg.metadata` is a few hundred bytes; anything far larger is not one.
+const MAX_METADATA_BYTES: u64 = 64 * 1024;
+
 /// File extensions of the project types NuGet restores.
 const PROJECT_EXTENSIONS: [&str; 3] = ["csproj", "fsproj", "vbproj"];
 
@@ -52,11 +55,11 @@ impl NuGetReader {
 
     /// Finds one package in the packages folder and turns its `.nuspec` into
     /// a `DeclaredLicense`.
-    fn package_license(&self, id: &str, version: &str) -> DeclaredLicense {
+    /// Also returns the feed the package was downloaded from, if known.
+    fn package_license(&self, id: &str, version: &str) -> (DeclaredLicense, Option<String>) {
         if !is_plain_name(id) || !is_plain_name(version) {
-            return DeclaredLicense::Unreadable(format!(
-                "package id or version is not a plain name: {id} {version}"
-            ));
+            let reason = format!("package id or version is not a plain name: {id} {version}");
+            return (DeclaredLicense::Unreadable(reason), None);
         }
         let id_lower = id.to_lowercase();
         let package_dir = self
@@ -65,14 +68,19 @@ impl NuGetReader {
             .join(version.to_lowercase());
         // NuGet writes `.nupkg.metadata` last. Without it, the package was
         // never fully extracted, so it doesn't count.
-        if !package_dir.join(".nupkg.metadata").is_file() {
-            return DeclaredLicense::NotInCache;
+        let metadata_path = package_dir.join(".nupkg.metadata");
+        if !metadata_path.is_file() {
+            return (DeclaredLicense::NotInCache, None);
         }
+        let source = read_limited(&metadata_path, MAX_METADATA_BYTES)
+            .ok()
+            .and_then(|text| metadata_source(&text));
         let nuspec_path = package_dir.join(format!("{id_lower}.nuspec"));
-        match read_limited(&nuspec_path, MAX_NUSPEC_BYTES) {
+        let declared = match read_limited(&nuspec_path, MAX_NUSPEC_BYTES) {
             Ok(text) => declared_from_nuspec(&text, id, version, &package_dir),
             Err(reason) => DeclaredLicense::Unreadable(reason),
-        }
+        };
+        (declared, source)
     }
 }
 
@@ -111,11 +119,12 @@ impl EcosystemReader for NuGetReader {
                 if !seen.insert((id.to_lowercase(), version.to_lowercase())) {
                     continue;
                 }
-                let declared = self.package_license(&id, &version);
+                let (declared, source) = self.package_license(&id, &version);
                 deps.push(RawDependency {
                     name: id,
                     version,
                     ecosystem: Ecosystem::NuGet,
+                    source,
                     declared,
                 });
             }
@@ -146,6 +155,20 @@ fn find_project_files(dir: &Path, found: &mut Vec<PathBuf>) {
             found.push(path);
         }
     }
+}
+
+/// The feed a package was downloaded from, from its `.nupkg.metadata`.
+/// `None` if the file isn't valid JSON or has no `source`: the source is
+/// shown for information only, so a missing one isn't an error.
+fn metadata_source(text: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Metadata {
+        source: Option<String>,
+    }
+    serde_json::from_str::<Metadata>(text)
+        .ok()
+        .and_then(|metadata| metadata.source)
+        .filter(|source| !source.trim().is_empty())
 }
 
 /// True if `path` ends in one of `extensions`, ignoring case.
@@ -526,6 +549,19 @@ fn parse_error(path: &Path, message: String) -> ReadError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metadata_source_reads_the_feed_or_nothing() {
+        let metadata =
+            r#"{"version":2,"contentHash":"x","source":"https://api.nuget.org/v3/index.json"}"#;
+        assert_eq!(
+            metadata_source(metadata).as_deref(),
+            Some("https://api.nuget.org/v3/index.json")
+        );
+        assert_eq!(metadata_source(r#"{"version":2,"contentHash":"x"}"#), None);
+        assert_eq!(metadata_source(r#"{"source":"  "}"#), None);
+        assert_eq!(metadata_source("not json"), None);
+    }
 
     #[test]
     fn newest_file_picks_the_most_recently_written() {

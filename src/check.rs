@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::license::{LicenseStatus, Note, normalize};
-use crate::model::{Ecosystem, RawDependency};
+use crate::model::{Ecosystem, RawDependency, is_public_source};
 use crate::policy::{POLICY_FILE, Policy, PolicyError, UnusedException, Verdict, non_spdx_reason};
 use crate::readers::EcosystemReader;
 
@@ -110,6 +110,8 @@ pub struct PackageResult {
     pub ecosystem: Ecosystem,
     pub name: String,
     pub version: String,
+    /// Where the package came from, as the tool recorded it.
+    pub source: Option<String>,
     /// The license as normalized, or a short description when there is none.
     pub license: String,
     /// Notes from normalizing, e.g. a deprecated id.
@@ -191,7 +193,12 @@ pub fn check(
         }
     }
     all_deps.sort_by(|a, b| {
-        (a.ecosystem, &a.name, &a.version).cmp(&(b.ecosystem, &b.name, &b.version))
+        (a.ecosystem, &a.name, &a.version, &a.source).cmp(&(
+            b.ecosystem,
+            &b.name,
+            &b.version,
+            &b.source,
+        ))
     });
 
     let mut passed_counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -226,7 +233,13 @@ pub fn check(
             }
             continue;
         };
-        match policy.judge(dep.ecosystem, &dep.name, &dep.version, &status) {
+        match policy.judge(
+            dep.ecosystem,
+            &dep.name,
+            &dep.version,
+            dep.source.as_deref(),
+            &status,
+        ) {
             Verdict::Pass { exception: None } => {
                 report.passed.count += 1;
                 let entry = package_result(dep, &status, None);
@@ -275,9 +288,14 @@ pub fn check(
     if let Some(policy) = &policy {
         report.unused_exceptions = policy.unused_exceptions(
             &read_ecosystems,
-            all_deps
-                .iter()
-                .map(|dep| (dep.ecosystem, dep.name.as_str(), dep.version.as_str())),
+            all_deps.iter().map(|dep| {
+                (
+                    dep.ecosystem,
+                    dep.name.as_str(),
+                    dep.version.as_str(),
+                    dep.source.as_deref(),
+                )
+            }),
         );
     }
     report.outcome = outcome(&report, policy.is_some());
@@ -328,6 +346,7 @@ fn package_result(
         ecosystem: dep.ecosystem,
         name: dep.name.clone(),
         version: dep.version.clone(),
+        source: dep.source.clone(),
         license,
         notes,
         reason,
@@ -476,13 +495,17 @@ impl Report {
                 self.unused_exceptions.len()
             );
             for exception in &self.unused_exceptions {
-                let _ = writeln!(
+                let _ = write!(
                     out,
                     "  {} {} {}",
                     ecosystem_name(exception.ecosystem),
                     exception.name,
                     exception.version
                 );
+                if let Some(source) = &exception.source {
+                    let _ = write!(out, " (from {source})");
+                }
+                out.push('\n');
             }
         }
         let _ = writeln!(out, "\n{DISCLAIMER}");
@@ -511,13 +534,21 @@ fn plural<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {
     if count == 1 { one } else { many }
 }
 
+/// "cargo name version", plus "(from <source>)" when the source isn't the
+/// ecosystem's public registry.
 fn package_label(package: &PackageResult) -> String {
-    format!(
+    let mut label = format!(
         "{} {} {}",
         ecosystem_name(package.ecosystem),
         package.name,
         package.version
-    )
+    );
+    if let Some(source) = &package.source
+        && !is_public_source(package.ecosystem, source)
+    {
+        label.push_str(&format!(" (from {source})"));
+    }
+    label
 }
 
 fn ecosystem_name(ecosystem: Ecosystem) -> &'static str {

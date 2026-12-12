@@ -1,0 +1,8 @@
+[package]
+name = "fx-dual-source-project"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+fx-dual = "1.0.0"
+fx-dual-acme = { package = "fx-dual", version = "1.0.0", registry = "acme" }

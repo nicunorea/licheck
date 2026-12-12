@@ -134,6 +134,7 @@ impl EcosystemReader for CargoReader {
                 name: package.name,
                 version: package.version,
                 ecosystem: Ecosystem::Cargo,
+                source: package.source,
                 declared,
             });
         }

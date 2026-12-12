@@ -310,3 +310,20 @@ fn unknown_lock_file_version_is_an_error() {
         other => panic!("expected Parse, got {other:?}"),
     }
 }
+
+#[test]
+fn feed_is_read_from_nupkg_metadata() {
+    let deps = read_project("lockfile");
+    let source = |name: &str| {
+        deps.iter()
+            .find(|dep| dep.name == name)
+            .map(|dep| dep.source.clone())
+            .expect(name)
+    };
+    assert_eq!(
+        source("Fx.Expression").as_deref(),
+        Some("https://api.nuget.org/v3/index.json")
+    );
+    // Not in the cache: the feed isn't known.
+    assert_eq!(source("Fx.NotCached"), None);
+}

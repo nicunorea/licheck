@@ -1,0 +1,16 @@
+[licenses]
+allow = ["Apache-2.0"]
+
+[[exception]]
+ecosystem = "cargo"
+name = "fx-dual"
+version = "1.0.0"
+source = "sparse+https://example.com/index/"
+reason = "Our own internal crate"
+
+[[exception]]
+ecosystem = "cargo"
+name = "fx-dual"
+version = "1.0.0"
+source = "sparse+https://old.example.com/index/"
+reason = "From the registry we moved away from"

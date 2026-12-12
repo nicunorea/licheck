@@ -23,7 +23,7 @@ fn policy_file_is_loaded_and_used() {
         notes: vec![],
     };
     assert_eq!(
-        policy.judge(Ecosystem::Cargo, "any", "1.0.0", &mit),
+        policy.judge(Ecosystem::Cargo, "any", "1.0.0", None, &mit),
         Verdict::Pass { exception: None }
     );
     assert!(matches!(
@@ -31,6 +31,7 @@ fn policy_file_is_loaded_and_used() {
             Ecosystem::Cargo,
             "fx-reviewed",
             "1.0.0",
+            None,
             &LicenseStatus::Missing
         ),
         Verdict::Pass { exception: Some(_) }
