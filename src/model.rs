@@ -2,8 +2,9 @@
 
 use std::path::PathBuf;
 
-/// A package ecosystem licheck can read. Ordered Cargo before NuGet, for
-/// sorting reports; written as "cargo" / "nuget" in structured output.
+/// A package ecosystem licheck can read. Ordered Cargo, NuGet, npm, for
+/// sorting reports; written as "cargo" / "nuget" / "npm" in structured
+/// output and policy files.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, schemars::JsonSchema,
 )]
