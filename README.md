@@ -163,16 +163,19 @@ file is reported as an error, never ignored.
 
 ## Try the readers on their own
 
-    cargo run --example read_cargo -- /path/to/a/rust/project
-    cargo run --example read_nuget -- /path/to/a/dotnet/solution
+    cargo run --example read_deps -- /path/to/a/project
 
-They read the local caches (`CARGO_HOME` or `~/.cargo`; `NUGET_PACKAGES` or
-`~/.nuget/packages`), make no network calls, and print one line per
-dependency to stderr.
+This runs every reader that recognizes the folder, without a policy, and
+prints one line per dependency to stderr: what the package declares, and what
+licheck makes of it, e.g.
 
-Expect some "not in cache" lines until you run `cargo fetch --locked` or
-`dotnet restore`; see [Use it](#use-it). There is no example for npm yet;
-use `check_licenses`.
+    cargo fx-slash 1.0.0  declared: MIT/Apache-2.0  ->  SPDX: MIT OR Apache-2.0
+      (`/` read as OR)
+
+It reads the same local data as the server (`CARGO_HOME` or `~/.cargo`,
+`NUGET_PACKAGES` or `~/.nuget/packages`, the project's `node_modules`) and
+makes no network calls. Expect some "not in cache" lines until you run
+`cargo fetch --locked`, `dotnet restore` or `npm ci`; see [Use it](#use-it).
 
 ## Development
 
