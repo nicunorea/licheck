@@ -256,7 +256,7 @@ impl Policy {
 }
 
 /// A package exception in the policy file that matched no package.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 pub struct UnusedException {
     pub ecosystem: Ecosystem,
     pub name: String,

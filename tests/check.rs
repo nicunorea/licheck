@@ -204,3 +204,29 @@ fn no_hint_when_every_package_is_in_the_cache() {
     assert!(report("pass").hints.is_empty());
     assert!(report("denied").hints.is_empty());
 }
+
+#[test]
+fn the_summary_explains_the_outcome() {
+    let expected = [
+        (
+            "pass",
+            "licheck: PASS (2 packages: cargo 2)\nEvery package was checked",
+        ),
+        ("denied", "1 package has a license on the deny list."),
+        ("incomplete", "so this is not a pass."),
+        (
+            "review",
+            "1 package needs a decision and 1 could not be checked",
+        ),
+        ("no-policy", "so there are no verdicts."),
+    ];
+    for (project, text) in expected {
+        let report = report(project);
+        assert!(
+            report.summary.contains(text),
+            "{project}: {}",
+            report.summary
+        );
+        assert!(report.to_text().starts_with(&report.summary), "{project}");
+    }
+}

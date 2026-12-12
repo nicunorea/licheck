@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::license::{LicenseStatus, Note, normalize};
@@ -38,9 +39,13 @@ pub enum CheckError {
 }
 
 /// The result of one check.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Report {
     pub outcome: Outcome,
+    /// The outcome in words and what it means, e.g. why there are no
+    /// verdicts. The same text opens `to_text()`. Some clients show the
+    /// model only this structured report, so the explanation is here too.
+    pub summary: String,
     pub project: PathBuf,
     /// The policy file used, or `None` when there is none.
     pub policy_file: Option<PathBuf>,
@@ -65,7 +70,7 @@ pub struct Report {
 }
 
 /// The top line of a report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     /// Every package was checked and passed.
@@ -80,27 +85,27 @@ pub enum Outcome {
     NoPolicy,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct EcosystemSummary {
     pub ecosystem: Ecosystem,
     pub packages: usize,
 }
 
 /// A suggested next step for one ecosystem.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Hint {
     pub ecosystem: Ecosystem,
     pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ReaderFailure {
     pub ecosystem: Ecosystem,
     pub message: String,
 }
 
 /// One package in a report section.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct PackageResult {
     pub ecosystem: Ecosystem,
     pub name: String,
@@ -114,7 +119,7 @@ pub struct PackageResult {
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, JsonSchema)]
 pub struct PassedSummary {
     pub count: usize,
     /// Packages passed by the allow list, counted per license.
@@ -126,7 +131,7 @@ pub struct PassedSummary {
     pub packages: Option<Vec<PackageResult>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct LicenseCount {
     pub license: String,
     pub packages: usize,
@@ -152,6 +157,7 @@ pub fn check(
 
     let mut report = Report {
         outcome: Outcome::Pass,
+        summary: String::new(),
         project: project.to_path_buf(),
         policy_file: policy.as_ref().map(|_| project.join(POLICY_FILE)),
         ecosystems: Vec::new(),
@@ -275,6 +281,7 @@ pub fn check(
         );
     }
     report.outcome = outcome(&report, policy.is_some());
+    report.summary = report.summary_text();
     Ok(report)
 }
 
@@ -367,30 +374,52 @@ fn counts(map: BTreeMap<String, usize>) -> Vec<LicenseCount> {
 }
 
 impl Report {
-    /// The report as short, readable text. Empty sections are left out.
-    pub fn to_text(&self) -> String {
-        let mut out = String::new();
+    /// Two lines: the outcome with package counts, then what it means.
+    fn summary_text(&self) -> String {
         let total: usize = self.ecosystems.iter().map(|e| e.packages).sum();
         let per_ecosystem: Vec<String> = self
             .ecosystems
             .iter()
             .map(|e| format!("{} {}", ecosystem_name(e.ecosystem), e.packages))
             .collect();
-        let _ = writeln!(
-            out,
+        let headline = format!(
             "licheck: {} ({total} {}: {})",
             outcome_text(self.outcome),
-            if total == 1 { "package" } else { "packages" },
+            plural(total, "package", "packages"),
             per_ecosystem.join(", ")
         );
-        let _ = match &self.policy_file {
-            Some(path) => writeln!(out, "Policy: {}", path.display()),
-            None => writeln!(
-                out,
-                "Policy: none. No {POLICY_FILE} found, so there are no verdicts. \
-                 These are the licenses your dependencies declare."
+        let meaning = match self.outcome {
+            Outcome::Pass => format!("Every package was checked and passes {POLICY_FILE}."),
+            Outcome::Denied => format!(
+                "{} {} a license on the deny list.",
+                self.denied.len(),
+                plural(self.denied.len(), "package has", "packages have")
+            ),
+            Outcome::Incomplete => "Part of the project couldn't be read (see errors), \
+                                    so this is not a pass."
+                .to_string(),
+            Outcome::NeedsReview => format!(
+                "{} {} a decision and {} could not be checked; nothing passes without \
+                 an explicit allow.",
+                self.needs_decision.len(),
+                plural(self.needs_decision.len(), "package needs", "packages need"),
+                self.could_not_check.len()
+            ),
+            Outcome::NoPolicy => format!(
+                "No {POLICY_FILE} found, so there are no verdicts. These are the \
+                 licenses your dependencies declare."
             ),
         };
+        format!("{headline}\n{meaning}")
+    }
+
+    /// The report as short, readable text. Empty sections are left out.
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        let _ = writeln!(out, "{}", self.summary);
+        if let Some(path) = &self.policy_file {
+            let _ = writeln!(out, "Policy: {}", path.display());
+        }
 
         if !self.errors.is_empty() {
             let _ = writeln!(out, "\nNot checked ({}):", self.errors.len());
@@ -476,6 +505,10 @@ fn section(out: &mut String, title: &str, packages: &[PackageResult]) {
         }
         out.push('\n');
     }
+}
+
+fn plural<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {
+    if count == 1 { one } else { many }
 }
 
 fn package_label(package: &PackageResult) -> String {

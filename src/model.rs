@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 /// A package ecosystem licheck can read. Ordered Cargo before NuGet, for
 /// sorting reports; written as "cargo" / "nuget" in structured output.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Ecosystem {
     Cargo,
