@@ -86,22 +86,36 @@ The binary ends up in `target/release/licheck`.
 
 ## Use it
 
-licheck runs as a local MCP server over stdio. For Claude Desktop, add this
-to `claude_desktop_config.json` (quit the app first), using your own path:
+licheck runs as a local MCP server over stdio. For Claude Code, run this
+once, using your own path:
+
+    claude mcp add licheck -- /path/to/licheck/target/release/licheck
+
+For Claude Desktop, add this to `claude_desktop_config.json` (quit the app
+first):
 
     "mcpServers": {
       "licheck": { "command": "/path/to/licheck/target/release/licheck" }
     }
 
-Then ask, for example, "check the licenses of /path/to/my/project". The tool
-takes the project folder's absolute path, and `list_passed` to list every
-passed package instead of counts per license. It returns a summary like
+Then ask, for example, "check the licenses of /path/to/my/project". The tool,
+`check_licenses`, takes:
+
+- `path`: the project folder's absolute path. A relative path, or one that
+  isn't a folder, is an error.
+- `list_passed` (optional): list every passed package instead of counts per
+  license.
+
+It returns a summary like
 
     licheck: NEEDS REVIEW (5 packages: cargo 5)
     1 package needs a decision and 1 could not be checked; nothing passes
     without an explicit allow.
 
 followed by the packages to look at, and the full report as structured data.
+The structured report's `outcome` is one of `denied`, `incomplete`,
+`needs_review`, `pass` or `no_policy`. Each package listed has its ecosystem,
+name, version, source, license and the reason it is listed.
 
 If packages are reported as not in the cache, the report says how to get
 them: `cargo fetch --locked` downloads crates for every platform (Cargo
@@ -109,7 +123,9 @@ skips the ones your machine doesn't need), `dotnet restore` fills the
 NuGet packages folder, and `npm ci` fills `node_modules`. licheck itself
 never downloads anything.
 
-After rebuilding licheck, restart the client so it starts the new binary.
+After rebuilding licheck, restart the client so it starts the new binary. A
+conversation that was already open may keep the old tool description; start
+a new one to see the current one.
 
 ## Policy file
 
@@ -120,7 +136,7 @@ After rebuilding licheck, restart the client so it starts the new binary.
     deny = ["AGPL-3.0-only"]
 
     [[exception]]
-    ecosystem = "cargo"        # or "nuget"
+    ecosystem = "cargo"        # or "nuget", "npm"
     name = "ring"
     version = "0.17.8"
     reason = "License text reviewed by hand on 2026-12-01"
@@ -140,7 +156,7 @@ After rebuilding licheck, restart the client so it starts the new binary.
 - `source` pins an exception to where the package comes from, as the report
   shows it. Pin your private packages: otherwise a same-named package from a
   public registry would pass on their exception. The report names a
-  package's source whenever it isn't crates.io or nuget.org.
+  package's source whenever it isn't crates.io, nuget.org or npmjs.org.
 
 `check_licenses` reads `licheck.toml` from the folder you check. An invalid
 file is reported as an error, never ignored.
