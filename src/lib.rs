@@ -3,4 +3,5 @@
 
 pub mod license;
 pub mod model;
+pub mod policy;
 pub mod readers;

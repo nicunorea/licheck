@@ -64,7 +64,7 @@ const NUGET_LICENSE_URL: &str = "https://licenses.nuget.org/";
 /// `allow_postfix_plus_on_gpl` is on only so the deprecated SPDX ids that end
 /// in `+` (e.g. "GPL-2.0+") parse: the crate splits off the `+`. Any other
 /// `+` after a GNU id is rejected in `official_spelling` before parsing.
-const PARSE_MODE: ParseMode = ParseMode {
+pub(crate) const PARSE_MODE: ParseMode = ParseMode {
     allow_slash_as_or_operator: false,
     allow_imprecise_license_names: false,
     allow_postfix_plus_on_gpl: true,
@@ -225,7 +225,7 @@ fn official_spelling(word: &str) -> Result<(String, bool), String> {
 }
 
 /// The license or exception id equal to `word` ignoring case.
-fn find_id(word: &str) -> Option<&'static str> {
+pub(crate) fn find_id(word: &str) -> Option<&'static str> {
     LICENSES
         .iter()
         .map(|license| license.name)

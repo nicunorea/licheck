@@ -1,0 +1,11 @@
+# licheck license policy. Licenses are SPDX ids in their official spelling.
+
+[licenses]
+allow = ["MIT", "Apache-2.0"]
+deny = ["AGPL-3.0-only"]
+
+[[exception]]
+ecosystem = "cargo"
+name = "fx-reviewed"
+version = "1.0.0"
+reason = "License text reviewed by hand on 2026-12-12"
