@@ -1,0 +1,171 @@
+//! Tests for a full check. They use only fixtures: the projects under
+//! `tests/fixtures/check/` and the Cargo and NuGet fixture caches.
+
+use std::path::PathBuf;
+
+use licheck::check::{CheckError, CheckOptions, Outcome, Report, check};
+use licheck::model::Ecosystem;
+use licheck::readers::EcosystemReader;
+use licheck::readers::cargo::CargoReader;
+use licheck::readers::nuget::NuGetReader;
+
+fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+fn readers() -> Vec<Box<dyn EcosystemReader>> {
+    vec![
+        Box::new(CargoReader::new(fixtures().join("cargo/home"))),
+        Box::new(NuGetReader::new(fixtures().join("nuget/packages"))),
+    ]
+}
+
+fn run(project: &str, options: CheckOptions) -> Result<Report, CheckError> {
+    check(&fixtures().join("check").join(project), &readers(), options)
+}
+
+fn report(project: &str) -> Report {
+    run(project, CheckOptions::default()).expect("the check should produce a report")
+}
+
+fn names(packages: &[licheck::check::PackageResult]) -> Vec<&str> {
+    packages
+        .iter()
+        .map(|package| package.name.as_str())
+        .collect()
+}
+
+#[test]
+fn everything_allowed_is_pass() {
+    let report = report("pass");
+    assert_eq!(report.outcome, Outcome::Pass);
+    assert_eq!(report.passed.count, 2);
+    assert!(report.denied.is_empty() && report.needs_decision.is_empty());
+    assert!(
+        report.passed.packages.is_none(),
+        "passed packages are counts unless asked"
+    );
+    assert!(
+        report
+            .to_text()
+            .starts_with("licheck: PASS (2 packages: cargo 2)")
+    );
+}
+
+#[test]
+fn passed_packages_are_listed_when_asked() {
+    let report = run("pass", CheckOptions { list_passed: true }).expect("report");
+    let packages = report.passed.packages.expect("listed");
+    assert_eq!(names(&packages), ["fx-expression", "fx-slash"]);
+    // The slash in "MIT/Apache-2.0" was normalized, and that is noted.
+    assert_eq!(packages[1].license, "MIT OR Apache-2.0");
+    assert_eq!(packages[1].notes, ["`/` read as OR"]);
+}
+
+#[test]
+fn packages_are_grouped_by_what_to_do() {
+    let report = report("review");
+    assert_eq!(report.outcome, Outcome::NeedsReview);
+    assert_eq!(names(&report.needs_decision), ["fx-file-only"]);
+    assert_eq!(names(&report.could_not_check), ["fx-not-cached"]);
+    assert_eq!(report.passed.count, 3);
+    assert_eq!(names(&report.passed.by_exception), ["fx-missing"]);
+    assert_eq!(
+        report.passed.by_exception[0].reason.as_deref(),
+        Some("Checked with the author: MIT, metadata fix pending")
+    );
+}
+
+#[test]
+fn unused_exceptions_are_listed_for_ecosystems_that_were_read() {
+    // fx-old 0.9.0 matches nothing. The NuGet exception isn't reported:
+    // this project has no NuGet part, so NuGet wasn't read.
+    let report = report("review");
+    let unused: Vec<(Ecosystem, &str)> = report
+        .unused_exceptions
+        .iter()
+        .map(|exception| (exception.ecosystem, exception.name.as_str()))
+        .collect();
+    assert_eq!(unused, [(Ecosystem::Cargo, "fx-old")]);
+}
+
+#[test]
+fn a_denied_package_makes_the_outcome_denied() {
+    let report = report("denied");
+    assert_eq!(report.outcome, Outcome::Denied);
+    assert_eq!(names(&report.denied), ["fx-deprecated"]);
+    assert_eq!(report.denied[0].notes, ["deprecated SPDX id GPL-2.0"]);
+}
+
+#[test]
+fn a_failed_reader_makes_the_outcome_incomplete_never_pass() {
+    // Every Cargo package passes, but the NuGet project was never restored.
+    let report = report("incomplete");
+    assert_eq!(report.outcome, Outcome::Incomplete);
+    assert_eq!(report.passed.count, 1);
+    assert_eq!(report.errors.len(), 1);
+    assert_eq!(report.errors[0].ecosystem, Ecosystem::NuGet);
+    assert!(report.errors[0].message.contains("dotnet restore"));
+    let text = report.to_text();
+    assert!(text.starts_with("licheck: INCOMPLETE"), "{text}");
+    assert!(text.contains("Not checked (1):"), "{text}");
+}
+
+#[test]
+fn without_a_policy_there_are_no_verdicts() {
+    let report = report("no-policy");
+    assert_eq!(report.outcome, Outcome::NoPolicy);
+    assert!(report.policy_file.is_none());
+    assert_eq!(report.passed.count, 0);
+    let found: Vec<(&str, usize)> = report
+        .licenses_found
+        .iter()
+        .map(|count| (count.license.as_str(), count.packages))
+        .collect();
+    assert_eq!(found, [("MIT OR Apache-2.0", 2)]);
+    // Facts that need attention are still shown.
+    assert_eq!(names(&report.needs_decision), ["fx-file-only"]);
+    assert_eq!(names(&report.could_not_check), ["fx-not-cached"]);
+    assert!(report.to_text().contains("so there are no verdicts"));
+}
+
+#[test]
+fn an_invalid_policy_stops_the_check() {
+    match run("bad-policy", CheckOptions::default()) {
+        Err(CheckError::Policy(error)) => {
+            assert!(error.to_string().contains("spelled \"MIT\""), "{error}");
+        }
+        other => panic!("expected a policy error, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_folder_with_no_project_is_an_error() {
+    assert!(matches!(
+        run("unsupported", CheckOptions::default()),
+        Err(CheckError::NoSupportedProject { .. })
+    ));
+}
+
+#[test]
+fn every_report_ends_with_the_disclaimer() {
+    for project in ["pass", "review", "denied", "incomplete", "no-policy"] {
+        let report = report(project);
+        assert_eq!(report.disclaimer, "License information, not legal advice.");
+        assert!(
+            report
+                .to_text()
+                .trim_end()
+                .ends_with("License information, not legal advice."),
+            "{project}"
+        );
+    }
+}
+
+#[test]
+fn structured_output_uses_plain_names() {
+    let json = serde_json::to_value(report("review")).expect("serializable");
+    assert_eq!(json["outcome"], "needs_review");
+    assert_eq!(json["needs_decision"][0]["ecosystem"], "cargo");
+    assert_eq!(json["passed"]["count"], 3);
+}

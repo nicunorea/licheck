@@ -1,0 +1,454 @@
+//! Runs a full check of one project folder: every reader that recognizes
+//! it, license normalization, and the project's policy. The result is a
+//! `Report`, plain data that can be shown as text or sent as JSON.
+//!
+//! The top line, `outcome`, is what people and AI clients act on, so it can
+//! only say "pass" when every package was checked and passed.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::license::{LicenseStatus, Note, normalize};
+use crate::model::{Ecosystem, RawDependency};
+use crate::policy::{POLICY_FILE, Policy, PolicyError, UnusedException, Verdict, non_spdx_reason};
+use crate::readers::EcosystemReader;
+
+/// Ends every report.
+pub const DISCLAIMER: &str = "License information, not legal advice.";
+
+/// Choices for one check.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CheckOptions {
+    /// List every passed package, not only counts per license.
+    pub list_passed: bool,
+}
+
+/// Why no report could be made at all.
+#[derive(Debug, thiserror::Error)]
+pub enum CheckError {
+    #[error("no supported project found in {} (looked for Cargo and NuGet projects)", .path.display())]
+    NoSupportedProject { path: PathBuf },
+    /// An invalid policy file stops the check: falling back to "no policy"
+    /// would hide that the team's policy is broken.
+    #[error(transparent)]
+    Policy(#[from] PolicyError),
+}
+
+/// The result of one check.
+#[derive(Debug, Clone, Serialize)]
+pub struct Report {
+    pub outcome: Outcome,
+    pub project: PathBuf,
+    /// The policy file used, or `None` when there is none.
+    pub policy_file: Option<PathBuf>,
+    /// Packages read per ecosystem.
+    pub ecosystems: Vec<EcosystemSummary>,
+    /// Readers that failed, so part of the project was not checked.
+    pub errors: Vec<ReaderFailure>,
+    pub denied: Vec<PackageResult>,
+    /// Not provably allowed; a human has to decide.
+    pub needs_decision: Vec<PackageResult>,
+    /// The license could not be determined, e.g. not downloaded.
+    pub could_not_check: Vec<PackageResult>,
+    pub passed: PassedSummary,
+    /// SPDX expressions found and how many packages declare each. Filled
+    /// only when there is no policy, as a starting point for writing one.
+    pub licenses_found: Vec<LicenseCount>,
+    pub unused_exceptions: Vec<UnusedException>,
+    pub disclaimer: &'static str,
+}
+
+/// The top line of a report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// Every package was checked and passed.
+    Pass,
+    /// At least one package's license is on the deny list.
+    Denied,
+    /// A reader failed, so part of the project was not checked at all.
+    Incomplete,
+    /// At least one package needs a human decision or couldn't be checked.
+    NeedsReview,
+    /// No policy file: licenses are listed without verdicts.
+    NoPolicy,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EcosystemSummary {
+    pub ecosystem: Ecosystem,
+    pub packages: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReaderFailure {
+    pub ecosystem: Ecosystem,
+    pub message: String,
+}
+
+/// One package in a report section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PackageResult {
+    pub ecosystem: Ecosystem,
+    pub name: String,
+    pub version: String,
+    /// The license as normalized, or a short description when there is none.
+    pub license: String,
+    /// Notes from normalizing, e.g. a deprecated id.
+    pub notes: Vec<String>,
+    /// Why the package is in this section. For a package passed by a
+    /// package exception, the exception's reason.
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PassedSummary {
+    pub count: usize,
+    /// Packages passed by the allow list, counted per license.
+    pub by_license: Vec<LicenseCount>,
+    /// Packages passed by a package exception. Always listed, since each is
+    /// a human decision worth seeing.
+    pub by_exception: Vec<PackageResult>,
+    /// Every package passed by the allow list, only if asked for.
+    pub packages: Option<Vec<PackageResult>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LicenseCount {
+    pub license: String,
+    pub packages: usize,
+}
+
+/// Checks the project in `project` with every reader that recognizes it.
+pub fn check(
+    project: &Path,
+    readers: &[Box<dyn EcosystemReader>],
+    options: CheckOptions,
+) -> Result<Report, CheckError> {
+    let detected: Vec<&dyn EcosystemReader> = readers
+        .iter()
+        .map(|reader| reader.as_ref())
+        .filter(|reader| reader.detect(project))
+        .collect();
+    if detected.is_empty() {
+        return Err(CheckError::NoSupportedProject {
+            path: project.to_path_buf(),
+        });
+    }
+    let policy = Policy::load(project)?;
+
+    let mut report = Report {
+        outcome: Outcome::Pass,
+        project: project.to_path_buf(),
+        policy_file: policy.as_ref().map(|_| project.join(POLICY_FILE)),
+        ecosystems: Vec::new(),
+        errors: Vec::new(),
+        denied: Vec::new(),
+        needs_decision: Vec::new(),
+        could_not_check: Vec::new(),
+        passed: PassedSummary::default(),
+        licenses_found: Vec::new(),
+        unused_exceptions: Vec::new(),
+        disclaimer: DISCLAIMER,
+    };
+
+    let mut all_deps: Vec<RawDependency> = Vec::new();
+    let mut read_ecosystems = Vec::new();
+    for reader in detected {
+        match reader.read(project) {
+            Ok(deps) => {
+                report.ecosystems.push(EcosystemSummary {
+                    ecosystem: reader.ecosystem(),
+                    packages: deps.len(),
+                });
+                read_ecosystems.push(reader.ecosystem());
+                all_deps.extend(deps);
+            }
+            Err(error) => report.errors.push(ReaderFailure {
+                ecosystem: reader.ecosystem(),
+                message: error.to_string(),
+            }),
+        }
+    }
+    all_deps.sort_by(|a, b| {
+        (a.ecosystem, &a.name, &a.version).cmp(&(b.ecosystem, &b.name, &b.version))
+    });
+
+    let mut passed_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut found_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut passed_packages = Vec::new();
+    for dep in &all_deps {
+        let status = normalize(&dep.declared);
+        let could_not_check = matches!(
+            status,
+            LicenseStatus::NotInCache | LicenseStatus::LocalPath | LicenseStatus::Unreadable(_)
+        );
+        let Some(policy) = &policy else {
+            // No policy: no verdicts, only facts.
+            match &status {
+                LicenseStatus::Spdx { expression, .. } => {
+                    *found_counts.entry(expression.clone()).or_default() += 1;
+                }
+                other => {
+                    let entry = package_result(dep, &status, non_spdx_reason(other));
+                    if could_not_check {
+                        report.could_not_check.push(entry);
+                    } else {
+                        report.needs_decision.push(entry);
+                    }
+                }
+            }
+            continue;
+        };
+        match policy.judge(dep.ecosystem, &dep.name, &dep.version, &status) {
+            Verdict::Pass { exception: None } => {
+                report.passed.count += 1;
+                let entry = package_result(dep, &status, None);
+                *passed_counts.entry(entry.license.clone()).or_default() += 1;
+                if options.list_passed {
+                    passed_packages.push(entry);
+                }
+            }
+            Verdict::Pass {
+                exception: Some(reason),
+            } => {
+                report.passed.count += 1;
+                report
+                    .passed
+                    .by_exception
+                    .push(package_result(dep, &status, Some(reason)));
+            }
+            Verdict::Denied { reason } => {
+                report
+                    .denied
+                    .push(package_result(dep, &status, Some(reason)));
+            }
+            Verdict::Review { reason } => {
+                let entry = package_result(dep, &status, Some(reason));
+                if could_not_check {
+                    report.could_not_check.push(entry);
+                } else {
+                    report.needs_decision.push(entry);
+                }
+            }
+        }
+    }
+    report.passed.by_license = counts(passed_counts);
+    report.passed.packages = options.list_passed.then_some(passed_packages);
+    report.licenses_found = counts(found_counts);
+    if let Some(policy) = &policy {
+        report.unused_exceptions = policy.unused_exceptions(
+            &read_ecosystems,
+            all_deps
+                .iter()
+                .map(|dep| (dep.ecosystem, dep.name.as_str(), dep.version.as_str())),
+        );
+    }
+    report.outcome = outcome(&report, policy.is_some());
+    Ok(report)
+}
+
+/// The top line. Pass only when nothing failed, nothing was denied and
+/// nothing needs review. An incomplete check outranks "needs review",
+/// because the part not checked could hold anything.
+fn outcome(report: &Report, has_policy: bool) -> Outcome {
+    if !report.denied.is_empty() {
+        Outcome::Denied
+    } else if !report.errors.is_empty() {
+        Outcome::Incomplete
+    } else if !has_policy {
+        Outcome::NoPolicy
+    } else if !report.needs_decision.is_empty() || !report.could_not_check.is_empty() {
+        Outcome::NeedsReview
+    } else {
+        Outcome::Pass
+    }
+}
+
+fn package_result(
+    dep: &RawDependency,
+    status: &LicenseStatus,
+    reason: Option<String>,
+) -> PackageResult {
+    let (license, notes) = describe(status);
+    PackageResult {
+        ecosystem: dep.ecosystem,
+        name: dep.name.clone(),
+        version: dep.version.clone(),
+        license,
+        notes,
+        reason,
+    }
+}
+
+/// A short license description and the notes, in words.
+fn describe(status: &LicenseStatus) -> (String, Vec<String>) {
+    match status {
+        LicenseStatus::Spdx { expression, notes } => {
+            (expression.clone(), notes.iter().map(note_text).collect())
+        }
+        LicenseStatus::NotSpdx { raw, .. } => (raw.clone(), vec![]),
+        LicenseStatus::FileOnly(_) => ("license file only".to_string(), vec![]),
+        LicenseStatus::UrlOnly(_) => ("license URL only".to_string(), vec![]),
+        LicenseStatus::Missing => ("none declared".to_string(), vec![]),
+        LicenseStatus::NotInCache => ("unknown".to_string(), vec![]),
+        LicenseStatus::LocalPath => ("unknown".to_string(), vec![]),
+        LicenseStatus::Unreadable(_) => ("unknown".to_string(), vec![]),
+    }
+}
+
+fn note_text(note: &Note) -> String {
+    match note {
+        Note::SlashSyntax => "`/` read as OR".to_string(),
+        Note::CaseCorrected => "id letter case corrected".to_string(),
+        Note::Deprecated(id) => format!("deprecated SPDX id {id}"),
+        Note::FromLicenseUrl => "read from the NuGet license URL".to_string(),
+    }
+}
+
+/// Counts sorted by most packages first, then by license.
+fn counts(map: BTreeMap<String, usize>) -> Vec<LicenseCount> {
+    let mut list: Vec<LicenseCount> = map
+        .into_iter()
+        .map(|(license, packages)| LicenseCount { license, packages })
+        .collect();
+    list.sort_by(|a, b| {
+        b.packages
+            .cmp(&a.packages)
+            .then_with(|| a.license.cmp(&b.license))
+    });
+    list
+}
+
+impl Report {
+    /// The report as short, readable text. Empty sections are left out.
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        let total: usize = self.ecosystems.iter().map(|e| e.packages).sum();
+        let per_ecosystem: Vec<String> = self
+            .ecosystems
+            .iter()
+            .map(|e| format!("{} {}", ecosystem_name(e.ecosystem), e.packages))
+            .collect();
+        let _ = writeln!(
+            out,
+            "licheck: {} ({total} {}: {})",
+            outcome_text(self.outcome),
+            if total == 1 { "package" } else { "packages" },
+            per_ecosystem.join(", ")
+        );
+        let _ = match &self.policy_file {
+            Some(path) => writeln!(out, "Policy: {}", path.display()),
+            None => writeln!(
+                out,
+                "Policy: none. No {POLICY_FILE} found, so there are no verdicts. \
+                 These are the licenses your dependencies declare."
+            ),
+        };
+
+        if !self.errors.is_empty() {
+            let _ = writeln!(out, "\nNot checked ({}):", self.errors.len());
+            for failure in &self.errors {
+                let _ = writeln!(
+                    out,
+                    "  {}: {}",
+                    ecosystem_name(failure.ecosystem),
+                    failure.message
+                );
+            }
+        }
+        section(&mut out, "Denied", &self.denied);
+        section(&mut out, "Needs a decision", &self.needs_decision);
+        section(&mut out, "Could not check", &self.could_not_check);
+
+        if self.policy_file.is_some() && self.passed.count > 0 {
+            let _ = writeln!(out, "\nPassed ({}):", self.passed.count);
+            for count in &self.passed.by_license {
+                let _ = writeln!(out, "  {} x{}", count.license, count.packages);
+            }
+            for package in &self.passed.by_exception {
+                let _ = writeln!(
+                    out,
+                    "  {} by exception: {}",
+                    package_label(package),
+                    package.reason.as_deref().unwrap_or("")
+                );
+            }
+            if let Some(packages) = &self.passed.packages {
+                for package in packages {
+                    let _ = writeln!(out, "  {}  {}", package_label(package), package.license);
+                }
+            }
+        }
+        if !self.licenses_found.is_empty() {
+            let _ = writeln!(out, "\nLicenses found:");
+            for count in &self.licenses_found {
+                let _ = writeln!(out, "  {} x{}", count.license, count.packages);
+            }
+        }
+        if !self.unused_exceptions.is_empty() {
+            let _ = writeln!(
+                out,
+                "\nUnused exceptions in {POLICY_FILE} ({}), matching no package:",
+                self.unused_exceptions.len()
+            );
+            for exception in &self.unused_exceptions {
+                let _ = writeln!(
+                    out,
+                    "  {} {} {}",
+                    ecosystem_name(exception.ecosystem),
+                    exception.name,
+                    exception.version
+                );
+            }
+        }
+        let _ = writeln!(out, "\n{DISCLAIMER}");
+        out
+    }
+}
+
+fn section(out: &mut String, title: &str, packages: &[PackageResult]) {
+    if packages.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "\n{title} ({}):", packages.len());
+    for package in packages {
+        let _ = write!(out, "  {}  {}", package_label(package), package.license);
+        if let Some(reason) = &package.reason {
+            let _ = write!(out, ": {reason}");
+        }
+        if !package.notes.is_empty() {
+            let _ = write!(out, " [{}]", package.notes.join("; "));
+        }
+        out.push('\n');
+    }
+}
+
+fn package_label(package: &PackageResult) -> String {
+    format!(
+        "{} {} {}",
+        ecosystem_name(package.ecosystem),
+        package.name,
+        package.version
+    )
+}
+
+fn ecosystem_name(ecosystem: Ecosystem) -> &'static str {
+    match ecosystem {
+        Ecosystem::Cargo => "cargo",
+        Ecosystem::NuGet => "nuget",
+    }
+}
+
+fn outcome_text(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Pass => "PASS",
+        Outcome::Denied => "DENIED",
+        Outcome::Incomplete => "INCOMPLETE",
+        Outcome::NeedsReview => "NEEDS REVIEW",
+        Outcome::NoPolicy => "NO POLICY",
+    }
+}

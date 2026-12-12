@@ -1,0 +1,10 @@
+[package]
+name = "fx-check-no-policy"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+fx-expression = "1.0.0"
+fx-slash = "1.0.0"
+fx-file-only = "1.0.0"
+fx-not-cached = "1.0.0"

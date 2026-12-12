@@ -166,22 +166,35 @@ impl Policy {
         }
         match status {
             LicenseStatus::Spdx { expression, .. } => self.judge_expression(expression),
-            LicenseStatus::NotSpdx { raw, reason } => {
-                review(format!("license text is not SPDX: {raw:?} ({reason})"))
-            }
-            LicenseStatus::FileOnly(path) => {
-                review(format!("only a license file: {}", path.display()))
-            }
-            LicenseStatus::UrlOnly(url) => review(format!("only a license URL: {url}")),
-            LicenseStatus::Missing => review("no license information".to_string()),
-            LicenseStatus::NotInCache => {
-                review("not in the local cache, so its license is unknown".to_string())
-            }
-            LicenseStatus::LocalPath => review("local path dependency, not checked".to_string()),
-            LicenseStatus::Unreadable(reason) => {
-                review(format!("license metadata unreadable: {reason}"))
-            }
+            other => review(non_spdx_reason(other).unwrap_or_default()),
         }
+    }
+
+    /// The package exceptions that match none of `packages`, e.g. because
+    /// the package was upgraded. Only exceptions for the given ecosystems are
+    /// considered, so an ecosystem that wasn't read doesn't make its
+    /// exceptions look unused.
+    pub fn unused_exceptions<'a>(
+        &self,
+        ecosystems: &[Ecosystem],
+        packages: impl IntoIterator<Item = (Ecosystem, &'a str, &'a str)> + Clone,
+    ) -> Vec<UnusedException> {
+        self.exceptions
+            .iter()
+            .filter(|exception| ecosystems.contains(&exception.ecosystem.into()))
+            .filter(|exception| {
+                !packages
+                    .clone()
+                    .into_iter()
+                    .any(|(ecosystem, name, version)| exception.matches(ecosystem, name, version))
+            })
+            .map(|exception| UnusedException {
+                ecosystem: exception.ecosystem.into(),
+                name: exception.name.clone(),
+                version: exception.version.clone(),
+                reason: exception.reason.clone(),
+            })
+            .collect()
     }
 
     /// Evaluates an SPDX expression term by term. The expression comes from
@@ -240,6 +253,41 @@ impl Policy {
         }
         review(format!("{term} is not on the allow list"))
     }
+}
+
+/// A package exception in the policy file that matched no package.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UnusedException {
+    pub ecosystem: Ecosystem,
+    pub name: String,
+    pub version: String,
+    pub reason: String,
+}
+
+impl From<EcosystemName> for Ecosystem {
+    fn from(name: EcosystemName) -> Self {
+        match name {
+            EcosystemName::Cargo => Ecosystem::Cargo,
+            EcosystemName::Nuget => Ecosystem::NuGet,
+        }
+    }
+}
+
+/// Why a status that isn't a valid SPDX expression can't pass, in words.
+/// `None` for an SPDX expression.
+pub(crate) fn non_spdx_reason(status: &LicenseStatus) -> Option<String> {
+    Some(match status {
+        LicenseStatus::Spdx { .. } => return None,
+        LicenseStatus::NotSpdx { raw, reason } => {
+            format!("not an SPDX expression: {raw:?} ({reason})")
+        }
+        LicenseStatus::FileOnly(path) => format!("see {}", path.display()),
+        LicenseStatus::UrlOnly(url) => format!("see {url}"),
+        LicenseStatus::Missing => "no license information".to_string(),
+        LicenseStatus::NotInCache => "not in the local cache".to_string(),
+        LicenseStatus::LocalPath => "local path dependency, not checked".to_string(),
+        LicenseStatus::Unreadable(reason) => format!("license metadata unreadable: {reason}"),
+    })
 }
 
 /// Internal split between TOML errors and checks that failed.
@@ -494,6 +542,28 @@ reason = "Commercial license, contract 42"
             policy.judge(Ecosystem::Cargo, "Ring", "0.17.8", &missing),
             Verdict::Review { .. }
         ));
+    }
+
+    #[test]
+    fn unused_exceptions_are_listed_for_read_ecosystems_only() {
+        let policy = policy();
+        // ring 0.17.9 was read, so the 0.17.8 exception is unused. NuGet
+        // wasn't read, so its exception is not reported.
+        let unused =
+            policy.unused_exceptions(&[Ecosystem::Cargo], [(Ecosystem::Cargo, "ring", "0.17.9")]);
+        assert_eq!(unused.len(), 1);
+        assert_eq!(
+            (unused[0].name.as_str(), unused[0].version.as_str()),
+            ("ring", "0.17.8")
+        );
+        let unused = policy.unused_exceptions(
+            &[Ecosystem::Cargo, Ecosystem::NuGet],
+            [
+                (Ecosystem::Cargo, "ring", "0.17.8"),
+                (Ecosystem::NuGet, "ACME.WIDGETS", "2.0.0"),
+            ],
+        );
+        assert!(unused.is_empty(), "{unused:?}");
     }
 
     fn invalid(text: &str) -> String {
