@@ -42,8 +42,15 @@ both noted in the result. Deprecated ids such as `GPL-2.0` are kept as
 written and flagged. Text that only resembles a license, such as
 `Apache 2.0` or `BSD`, is reported as not SPDX rather than guessed.
 
-Next: policy and a report, then an MCP tool that runs it all. npm after
-that.
+**Policy:** each team writes its own policy in a `licheck.toml` in the project
+folder, and every dependency gets a verdict: pass, denied, or review (with the
+reason). licheck ships no default list of acceptable licenses; that decision
+belongs to the team, so without the file there are no verdicts. Nothing passes
+without an explicit allow: an unlisted license, license text that isn't SPDX,
+a license file or URL only, or a package that isn't in the cache all go to
+review. See [Policy file](#policy-file) for the format.
+
+Next: a report, then an MCP tool that runs it all. npm after that.
 
 A guiding rule: an unknown or guessed license is never passed silently. When
 licheck can't tell, it says so.
@@ -67,6 +74,28 @@ Expect some "not in cache" lines: lock files list dependencies for every
 platform or runtime, but only the ones your machine needs get downloaded.
 If the NuGet reader says a project has no lock file, run `dotnet restore`
 in it first.
+
+## Policy file
+
+`licheck.toml` in the project folder:
+
+    [licenses]
+    allow = ["MIT", "Apache-2.0", "BSD-3-Clause"]
+    deny = ["AGPL-3.0-only"]
+
+    [[exception]]
+    ecosystem = "cargo"        # or "nuget"
+    name = "ring"
+    version = "0.17.8"
+    reason = "License text reviewed by hand on 2026-12-01"
+
+- Licenses are SPDX ids in their official spelling. A misspelled or unknown
+  id is an error, not a silent mismatch.
+- `OR` passes if any choice is allowed; `AND` needs every part allowed.
+- An exception accepts one package at one exact version, with the reason on
+  record. When the package is upgraded, it comes back to review.
+
+The policy isn't applied by any command yet; the MCP tool will use it.
 
 ## Use with Claude Desktop
 
