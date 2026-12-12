@@ -10,6 +10,23 @@ licenses offline by reading local package caches.
 - No network calls for license lookups. Read local caches only.
 - Output is license information, never legal advice.
 
+## CI
+CI (`.github/workflows/ci.yml`) runs only when started by hand, to save
+GitHub Actions minutes. Never start it without asking first: no
+`gh workflow run`, and no workflow change that would trigger it on its own.
+
+Running it is still vital, so suggest it whenever it matters. It is the only
+place licheck is built and tested on Windows and Linux. Path handling,
+environment variables (`USERPROFILE`, `CARGO_HOME`, `NUGET_PACKAGES`) and
+file layouts differ there, and a Mac-only test run can pass while Windows
+fails: the first CI run found exactly that. NuGet users are mostly on
+Windows, so a Windows bug hits the target users first.
+
+When asking, say why this change needs it (e.g. it touches paths, readers
+or environment handling) and which platforms to run (`all`, `windows`,
+`macos` or `linux`; Windows alone is often enough after a change tested on
+the Mac). Docs-only changes don't need it.
+
 ## Architecture
 - A shared core with an ecosystem "reader" per package manager
   (`src/readers/`): Cargo (Cargo.lock + ~/.cargo/registry), NuGet

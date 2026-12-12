@@ -1,11 +1,16 @@
-# Checks every push to main and every pull request: formatting, lints and
-# tests, on Linux, macOS and Windows.
+# Formatting, lints and tests on Linux, macOS and Windows. Runs only when
+# started by hand (Actions tab, "Run workflow", or `gh workflow run ci.yml`),
+# to save GitHub Actions minutes. See CLAUDE.md for when to run it.
 name: CI
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: Which platforms to run on
+        type: choice
+        options: [all, windows, macos, linux]
+        default: all
 
 # The workflow only reads the repository.
 permissions:
@@ -21,8 +26,11 @@ jobs:
     strategy:
       # Finish every platform even if one fails, to see all failures at once.
       fail-fast: false
+      # One runner per chosen platform. Windows alone covers what a Mac
+      # can't test locally, for a third of the minutes.
+      # "linux" maps to ubuntu-latest, "macos" and "windows" to <name>-latest.
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(inputs.platforms == 'all' && '["ubuntu-latest", "macos-latest", "windows-latest"]' || format('["{0}-latest"]', inputs.platforms == 'linux' && 'ubuntu' || inputs.platforms)) }}
     steps:
       # GitHub's own checkout action, pinned to the commit of tag v7.0.1:
       # a tag can be moved, a commit hash cannot.
