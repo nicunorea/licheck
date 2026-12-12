@@ -35,8 +35,15 @@ target framework and runtime is included, and the solution's own projects are
 left out. Legacy `packages.config` projects are not supported yet; licheck
 reports them instead of skipping them.
 
-Next: shared license normalization (SPDX), policy and a report, then an MCP
-tool that runs it all. npm after that.
+**License text:** what a package declares is turned into an SPDX expression
+where that can be done exactly. Letter case is corrected (`mit` becomes
+`MIT`) and `/` becomes `OR` (`MIT/Apache-2.0` becomes `MIT OR Apache-2.0`),
+both noted in the result. Deprecated ids such as `GPL-2.0` are kept as
+written and flagged. Text that only resembles a license, such as
+`Apache 2.0` or `BSD`, is reported as not SPDX rather than guessed.
+
+Next: policy and a report, then an MCP tool that runs it all. npm after
+that.
 
 A guiding rule: an unknown or guessed license is never passed silently. When
 licheck can't tell, it says so.
