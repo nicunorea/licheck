@@ -143,10 +143,24 @@ mod tests {
 
     #[test]
     fn an_absolute_value_is_used_as_is() {
+        let absolute = if cfg!(windows) {
+            r"C:\cargo"
+        } else {
+            "/opt/cargo"
+        };
         assert_eq!(
-            root(Some("/opt/cargo"), Some("/home/me")),
-            Ok(PathBuf::from("/opt/cargo"))
+            root(Some(absolute), Some("/home/me")),
+            Ok(PathBuf::from(absolute))
         );
+    }
+
+    /// On Windows, "/opt/cargo" has no drive letter, so it depends on the
+    /// current drive: it is relative, and rejected like any relative path.
+    #[cfg(windows)]
+    #[test]
+    fn a_path_without_a_drive_is_relative_on_windows() {
+        let error = root(Some("/opt/cargo"), Some(r"C:\Users\me")).expect_err("no drive");
+        assert!(error.contains("CARGO_HOME is a relative path"), "{error}");
     }
 
     #[test]
