@@ -112,8 +112,8 @@ fn corrupt_manifest_is_unreadable_and_the_rest_is_still_read() {
     let deps = read_project("registry");
     let reason = unreadable_reason(declared(&deps, "fx-corrupt"));
     assert!(reason.contains("could not parse"), "reason: {reason}");
-    // 12 locked packages minus the project itself.
-    assert_eq!(deps.len(), 12);
+    // 16 locked packages minus the project itself.
+    assert_eq!(deps.len(), 15);
 }
 
 #[test]
@@ -141,6 +141,33 @@ fn different_copies_in_two_registries_are_unreadable() {
     assert!(
         reason.contains("different license fields"),
         "reason: {reason}"
+    );
+}
+
+#[test]
+fn alternative_registry_package_is_read() {
+    let deps = read_project("registry");
+    assert_eq!(
+        declared(&deps, "fx-private"),
+        DeclaredLicense::Expression("LicenseRef-Acme".to_string())
+    );
+}
+
+/// Locked from a private registry, but only a same-named crate from crates.io
+/// is cached. Its license must not be reported for the private one.
+#[test]
+fn package_cached_only_in_another_registry_is_not_in_cache() {
+    let deps = read_project("registry");
+    assert_eq!(declared(&deps, "fx-shadowed"), DeclaredLicense::NotInCache);
+}
+
+/// The reverse: locked from crates.io, but only cached from a private registry.
+#[test]
+fn crates_io_package_cached_only_in_private_registry_is_not_in_cache() {
+    let deps = read_project("registry");
+    assert_eq!(
+        declared(&deps, "fx-public-only"),
+        DeclaredLicense::NotInCache
     );
 }
 

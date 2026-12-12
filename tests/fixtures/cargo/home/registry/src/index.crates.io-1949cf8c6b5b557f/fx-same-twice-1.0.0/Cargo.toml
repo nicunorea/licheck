@@ -20,7 +20,7 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "licheck test fixture: cached in two registries, identical"
+description = "licheck test fixture: cached in two crates.io folders, identical"
 readme = false
 license = "MIT"
 

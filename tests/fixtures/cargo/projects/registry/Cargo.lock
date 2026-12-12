@@ -62,6 +62,18 @@ version = "1.0.0"
 source = "svn+https://example.com/fx-odd-source"
 
 [[package]]
+name = "fx-private"
+version = "1.0.0"
+source = "sparse+https://example.com/index/"
+checksum = "764d661548bef192775deb92e3792b12901a8863c9a42a52c2c99cdd746a554c"
+
+[[package]]
+name = "fx-public-only"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c931294fc0d03ad678a0c21f4c46c5bc542ed49044ffa465f93987fad23fd8bb"
+
+[[package]]
 name = "fx-registry-project"
 version = "0.1.0"
 dependencies = [
@@ -75,7 +87,10 @@ dependencies = [
  "fx-missing",
  "fx-not-cached",
  "fx-odd-source",
+ "fx-private",
+ "fx-public-only",
  "fx-same-twice",
+ "fx-shadowed",
  "fx-slash",
 ]
 
@@ -84,6 +99,12 @@ name = "fx-same-twice"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed9c7ec9b1d2295e58229d0cce6e37498c6e1664ff601ac2c0a8e4aab0bfb831"
+
+[[package]]
+name = "fx-shadowed"
+version = "1.0.0"
+source = "sparse+https://example.com/index/"
+checksum = "777d97d7a9a7757953f540225b185b7c797abe1ae3ce9616e39fda9d031ebf85"
 
 [[package]]
 name = "fx-slash"

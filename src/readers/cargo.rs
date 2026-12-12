@@ -114,7 +114,14 @@ impl EcosystemReader for CargoReader {
             let declared = match classify(package.source.as_deref()) {
                 Source::Local if own.contains(&package.name) => continue,
                 Source::Local => DeclaredLicense::LocalPath,
-                Source::Registry => registry_license(&registries, &package),
+                Source::Registry { url } => match registry_folder_hosts(&url) {
+                    Some(hosts) => {
+                        registry_license(&folders_for_hosts(&registries, &hosts), &package)
+                    }
+                    None => DeclaredLicense::Unreadable(format!(
+                        "registry URL in Cargo.lock has no host: {url}"
+                    )),
+                },
                 Source::Git { url, commit } => git_license(&checkouts, &package, &url, &commit),
                 Source::Unknown(raw) => {
                     DeclaredLicense::Unreadable(format!("unknown source kind in Cargo.lock: {raw}"))
@@ -149,8 +156,9 @@ struct LockedPackage {
 /// Where a locked package comes from, according to its `source` line.
 #[derive(Debug, PartialEq, Eq)]
 enum Source {
-    /// A package registry such as crates.io.
-    Registry,
+    /// A package registry such as crates.io. `url` is the index URL from the
+    /// `source` line, without the `registry+` / `sparse+` prefix.
+    Registry { url: String },
     /// A git repository. `commit` is the full commit ID Cargo locked.
     Git { url: String, commit: String },
     /// No `source` line: a workspace member or a path dependency.
@@ -164,8 +172,13 @@ fn classify(source: Option<&str>) -> Source {
     let Some(source) = source else {
         return Source::Local;
     };
-    if source.starts_with("registry+") || source.starts_with("sparse+") {
-        Source::Registry
+    if let Some(url) = source
+        .strip_prefix("registry+")
+        .or_else(|| source.strip_prefix("sparse+"))
+    {
+        Source::Registry {
+            url: url.to_string(),
+        }
     } else if let Some(rest) = source.strip_prefix("git+") {
         match rest.rsplit_once('#') {
             Some((url, commit)) => Source::Git {
@@ -179,8 +192,65 @@ fn classify(source: Option<&str>) -> Source {
     }
 }
 
+/// The crates.io index as `Cargo.lock` names it, whichever protocol Cargo
+/// used to download from it.
+const CRATES_IO_INDEX: &str = "https://github.com/rust-lang/crates.io-index";
+
+/// Host names a registry's cache folders can start with. Cargo names each
+/// folder `<host>-<hash>`, e.g. `index.crates.io-1949cf8c6b5b557f`. The hash
+/// is ignored on purpose: it is a Cargo internal and has changed between
+/// Cargo versions. `None` if the URL has no `://`.
+fn registry_folder_hosts(index_url: &str) -> Option<Vec<String>> {
+    if index_url == CRATES_IO_INDEX {
+        // The sparse index (Cargo's default since 1.70), or the older git index.
+        return Some(vec![
+            "index.crates.io".to_string(),
+            "github.com".to_string(),
+        ]);
+    }
+    url_host(index_url).map(|host| vec![host])
+}
+
+/// The host of a URL such as `https://user@Host.example:8080/path`, lowercased
+/// (`host.example`). A URL without a host (`file:///...`) gives `_empty`, the
+/// name Cargo uses for it. `None` if the text has no `://`.
+fn url_host(url: &str) -> Option<String> {
+    let (_, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = match host_port.strip_prefix('[') {
+        // An IPv6 address such as `[::1]:8080` keeps its brackets.
+        Some(v6) => format!("[{}]", v6.split(']').next().unwrap_or("")),
+        None => host_port.split(':').next().unwrap_or("").to_string(),
+    };
+    Some(if host.is_empty() {
+        "_empty".to_string()
+    } else {
+        host.to_lowercase()
+    })
+}
+
+/// The registry folders named `<one of hosts>-<hash>`. Splits at the last
+/// dash, so hosts that contain dashes still match.
+fn folders_for_hosts(registry_dirs: &[PathBuf], hosts: &[String]) -> Vec<PathBuf> {
+    registry_dirs
+        .iter()
+        .filter(|dir| {
+            dir.file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.rsplit_once('-'))
+                .is_some_and(|(host, _)| hosts.iter().any(|h| h == host))
+        })
+        .cloned()
+        .collect()
+}
+
 /// Finds a registry package's `Cargo.toml` in the cache and turns its license
-/// fields into a `DeclaredLicense`.
+/// fields into a `DeclaredLicense`. `registry_dirs` must hold only the cache
+/// folders of the registry the package was locked from, so a same-named
+/// package from another registry is never used.
 fn registry_license(registry_dirs: &[PathBuf], package: &LockedPackage) -> DeclaredLicense {
     let folder = format!("{}-{}", package.name, package.version);
     let mut copies = Vec::new();
@@ -199,7 +269,7 @@ fn registry_license(registry_dirs: &[PathBuf], package: &LockedPackage) -> Decla
     };
     if copies.iter().any(|(_, other)| other != fields) {
         return DeclaredLicense::Unreadable(format!(
-            "{folder} is cached in {} registries with different license fields",
+            "{folder} is cached in {} folders of its registry with different license fields",
             copies.len()
         ));
     }
@@ -551,12 +621,57 @@ mod tests {
             classify(Some(
                 "registry+https://github.com/rust-lang/crates.io-index"
             )),
-            Source::Registry
+            Source::Registry {
+                url: CRATES_IO_INDEX.to_string()
+            }
         );
         assert_eq!(
             classify(Some("sparse+https://example.com/index/")),
-            Source::Registry
+            Source::Registry {
+                url: "https://example.com/index/".to_string()
+            }
         );
+    }
+
+    #[test]
+    fn url_host_handles_common_shapes() {
+        let host = |url| url_host(url).expect("has a host part");
+        assert_eq!(host("https://example.com/index/"), "example.com");
+        assert_eq!(host("https://user@Example.COM:8080/x"), "example.com");
+        assert_eq!(host("ssh://git@example.com/repo.git"), "example.com");
+        assert_eq!(host("https://example.com?x=1"), "example.com");
+        assert_eq!(host("https://[::1]:8080/index"), "[::1]");
+        assert_eq!(host("file:///srv/index"), "_empty");
+        assert_eq!(url_host("not a url"), None);
+    }
+
+    #[test]
+    fn crates_io_maps_to_sparse_and_git_index_folders() {
+        assert_eq!(
+            registry_folder_hosts(CRATES_IO_INDEX),
+            Some(vec![
+                "index.crates.io".to_string(),
+                "github.com".to_string()
+            ])
+        );
+        assert_eq!(
+            registry_folder_hosts("https://example.com/index/"),
+            Some(vec!["example.com".to_string()])
+        );
+    }
+
+    #[test]
+    fn folders_for_hosts_matches_host_before_last_dash() {
+        let dirs = [
+            PathBuf::from("src/my-registry.example-0123456789abcdef"),
+            PathBuf::from("src/registry.example-0123456789abcdef"),
+            PathBuf::from("src/index.crates.io-1949cf8c6b5b557f"),
+        ];
+        assert_eq!(
+            folders_for_hosts(&dirs, &["my-registry.example".to_string()]),
+            [PathBuf::from("src/my-registry.example-0123456789abcdef")]
+        );
+        assert!(folders_for_hosts(&dirs, &["example".to_string()]).is_empty());
     }
 
     #[test]
