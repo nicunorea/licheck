@@ -64,3 +64,8 @@ jobs:
 
       - name: Check licheck's own licenses
         run: cargo run --locked --example check_project -- .
+
+      # The release archives ship THIRD-PARTY-LICENSES.txt; it must list
+      # exactly the crates the release builds contain.
+      - name: Check THIRD-PARTY-LICENSES.txt is up to date
+        run: cargo run --locked --example third_party_licenses -- --check

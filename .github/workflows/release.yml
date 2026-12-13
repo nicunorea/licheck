@@ -90,8 +90,9 @@ jobs:
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
 
-      # One archive per platform: the binary, the README, the licenses and
-      # the changelog, in a folder named like the archive.
+      # One archive per platform: the binary, the README, the licenses (its
+      # own and those of the crates built into it) and the changelog, in a
+      # folder named like the archive.
       - name: Package
         run: |
           folder="licheck-$TAG-${{ matrix.name }}"
@@ -99,7 +100,7 @@ jobs:
           binary=licheck
           [[ "${{ matrix.target }}" == *windows* ]] && binary=licheck.exe
           cp "target/${{ matrix.target }}/release/$binary" README.md CHANGELOG.md \
-            LICENSE-MIT LICENSE-APACHE "$folder/"
+            LICENSE-MIT LICENSE-APACHE THIRD-PARTY-LICENSES.txt "$folder/"
           if [[ "${{ matrix.target }}" == *windows* ]]; then
             7z a -tzip "$folder.zip" "$folder" > /dev/null
             echo "ARCHIVE=$folder.zip" >> "$GITHUB_ENV"

@@ -31,8 +31,9 @@ the Mac). Docs-only changes don't need it.
 `.github/workflows/release.yml` builds the binaries for one pushed tag and
 creates a draft GitHub Release. Like CI, it runs only when started by hand:
 never push a tag or run it (`gh workflow run release.yml`) without asking.
-Before a release: CI green on all platforms on that commit, a CHANGELOG.md
-section for the version, and the version in Cargo.toml matching the tag. The
+Before a release: CI green on all platforms on that commit (CI also checks
+THIRD-PARTY-LICENSES.txt is up to date), a CHANGELOG.md section for the
+version, and the version in Cargo.toml matching the tag. The
 user reviews the draft and publishes it; never publish it for them.
 
 ## Architecture
@@ -52,3 +53,5 @@ user reviews the draft and publishes it; never publish it for them.
 - Lint: `cargo clippy`
 - Format: `cargo fmt`
 - Test: `cargo test`
+- After changing dependencies: `cargo run --example third_party_licenses`
+  (rewrites THIRD-PARTY-LICENSES.txt for the release archives)

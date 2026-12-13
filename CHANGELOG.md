@@ -27,6 +27,8 @@ notes will say how.
 - A folder with lockfiles of two package managers (npm, pnpm or Yarn) is an
   error, and a workspace package without its own lockfile points to the
   workspace's.
+- Release archives include `THIRD-PARTY-LICENSES.txt`, with the license
+  texts of the Rust crates built into licheck. The 0.1.0 archives lacked it.
 
 ### Changed
 

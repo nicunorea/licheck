@@ -159,7 +159,9 @@ archive was built by this repository's release workflow:
     gh attestation verify licheck-<version>-macos-arm64.tar.gz --repo nicunorea/licheck
 
 **Unpack it** anywhere and keep the folder: it holds the `licheck` binary
-(`licheck.exe` on Windows), this README, the changelog and the licenses.
+(`licheck.exe` on Windows), this README, the changelog and the licenses:
+licheck's own, and in `THIRD-PARTY-LICENSES.txt` those of the Rust crates
+built into it.
 
 The binaries aren't code-signed yet, so the first run may be blocked:
 
@@ -304,6 +306,15 @@ allows exactly the licenses they use today, and CI runs
 
 which prints the full report and fails unless every package passes.
 
+After changing dependencies, regenerate the licenses of the crates built
+into the release binaries, which the release archives include:
+
+    cargo run --example third_party_licenses
+
+It writes [`THIRD-PARTY-LICENSES.txt`](THIRD-PARTY-LICENSES.txt), and fails if
+a crate ships no license file. CI runs it with `--check` and fails if the
+committed file is out of date.
+
 ## Disclaimer
 
 licheck reports license information. It is not legal advice.
@@ -311,4 +322,6 @@ licheck reports license information. It is not legal advice.
 ## License
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
-[MIT license](LICENSE-MIT), at your option.
+[MIT license](LICENSE-MIT), at your option. The binaries also contain other
+open-source crates under their own licenses; see
+[THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).
