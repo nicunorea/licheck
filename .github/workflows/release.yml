@@ -1,0 +1,175 @@
+# Builds the release binaries for one tag and puts them in a draft GitHub
+# Release. Runs only when started by hand (Actions tab, "Run workflow", or
+# `gh workflow run release.yml -f tag=v0.1.0`), never on a push. See
+# CLAUDE.md for when to run it.
+#
+# Before running: CI is green on the commit, CHANGELOG.md has a section for
+# the version, and the tag is pushed. Afterward, a person reviews the draft
+# and publishes it; nothing here makes it public.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag to release, e.g. v0.1.0 (push it first)
+        required: true
+
+# Jobs read the repository unless they ask for more.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Pinned, so a release is built with a known compiler, not whatever stable
+  # is on the day. Raise it on purpose, after CI passes with the new one.
+  RUST_VERSION: "1.100.1"
+  # The input goes through the environment, never straight into a script,
+  # so a crafted value can't run as shell code.
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # One broken build stops the release: a draft missing a platform is
+      # easy to publish by mistake.
+      fail-fast: true
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - name: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+          # Built on the same Apple silicon runner; Rust cross-compiles for
+          # Intel Macs out of the box.
+          - name: macos-x64
+            os: macos-latest
+            target: x86_64-apple-darwin
+          # glibc, not musl: licheck detects the C library from how it was
+          # built (npm platform packages), so a musl build would misreport it
+          # on ordinary Linux. The oldest runner keeps the glibc it needs low.
+          - name: linux-x64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check the tag's form
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag must look like v1.2.3, got: $TAG"
+            exit 1
+          fi
+
+      # GitHub's own checkout action, pinned to the commit of tag v7.0.1.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Check the tag matches Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [[ "v$version" != "$TAG" ]]; then
+            echo "::error::Cargo.toml says $version, the tag is $TAG"
+            exit 1
+          fi
+
+      # rustup is preinstalled on GitHub's runners; no third-party action.
+      - name: Install Rust ${{ env.RUST_VERSION }}
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target ${{ matrix.target }}
+          rustup default "$RUST_VERSION"
+          rustc --version
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      # One archive per platform: the binary, the README, the licenses and
+      # the changelog, in a folder named like the archive.
+      - name: Package
+        run: |
+          folder="licheck-$TAG-${{ matrix.name }}"
+          mkdir "$folder"
+          binary=licheck
+          [[ "${{ matrix.target }}" == *windows* ]] && binary=licheck.exe
+          cp "target/${{ matrix.target }}/release/$binary" README.md CHANGELOG.md \
+            LICENSE-MIT LICENSE-APACHE "$folder/"
+          if [[ "${{ matrix.target }}" == *windows* ]]; then
+            7z a -tzip "$folder.zip" "$folder" > /dev/null
+            echo "ARCHIVE=$folder.zip" >> "$GITHUB_ENV"
+          else
+            tar -czf "$folder.tar.gz" "$folder"
+            echo "ARCHIVE=$folder.tar.gz" >> "$GITHUB_ENV"
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Draft release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the draft release
+      id-token: write # sign the attestations (Sigstore)
+      attestations: write # store the attestations
+      artifact-metadata: write # record what was attested
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum licheck-* > SHA256SUMS
+          cat SHA256SUMS
+
+      # Signed records that these files were built by this workflow from
+      # this commit. Anyone can check one with `gh attestation verify`.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/licheck-*
+
+      # The notes are this version's section of CHANGELOG.md. No section,
+      # no release: notes must be written before the tag.
+      - name: Release notes
+        run: |
+          version="${TAG#v}"
+          awk -v heading="## [$version]" '
+            index($0, heading) == 1 { found = 1; next }
+            found && /^(## \[|\[[0-9.]+\]: )/ { exit }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          if [[ ! -s notes.md ]]; then
+            echo "::error::CHANGELOG.md has no section for $version"
+            exit 1
+          fi
+          cat notes.md
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" dist/* \
+            --repo "${{ github.repository }}" \
+            --draft \
+            --verify-tag \
+            --title "licheck $TAG" \
+            --notes-file notes.md

@@ -27,6 +27,14 @@ or environment handling) and which platforms to run (`all`, `windows`,
 `macos` or `linux`; Windows alone is often enough after a change tested on
 the Mac). Docs-only changes don't need it.
 
+## Release
+`.github/workflows/release.yml` builds the binaries for one pushed tag and
+creates a draft GitHub Release. Like CI, it runs only when started by hand:
+never push a tag or run it (`gh workflow run release.yml`) without asking.
+Before a release: CI green on all platforms on that commit, a CHANGELOG.md
+section for the version, and the version in Cargo.toml matching the tag. The
+user reviews the draft and publishes it; never publish it for them.
+
 ## Architecture
 - A shared core with an ecosystem "reader" per package manager
   (`src/readers/`): Cargo (Cargo.lock + ~/.cargo/registry), NuGet

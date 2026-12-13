@@ -96,7 +96,48 @@ Next: pnpm and Yarn lockfiles.
 A guiding rule: an unknown or guessed license is never passed silently. When
 licheck can't tell, it says so.
 
-## Build
+## Install
+
+Download the archive for your platform from the
+[latest release](https://github.com/nicunorea/licheck/releases/latest):
+
+| Platform | Archive |
+|---|---|
+| Windows x64 (also runs on Windows on Arm) | `licheck-<version>-windows-x64.zip` |
+| macOS, Apple silicon | `licheck-<version>-macos-arm64.tar.gz` |
+| macOS, Intel | `licheck-<version>-macos-x64.tar.gz` |
+| Linux x64 (glibc 2.35 or later, e.g. Ubuntu 22.04+, Debian 12+) | `licheck-<version>-linux-x64.tar.gz` |
+
+**Check the download** (optional, recommended). `SHA256SUMS` in the release
+lists each archive's checksum:
+
+    shasum -a 256 -c SHA256SUMS --ignore-missing          # macOS
+    sha256sum -c SHA256SUMS --ignore-missing              # Linux
+    Get-FileHash licheck-<version>-windows-x64.zip        # Windows, compare by eye
+
+With the [GitHub CLI](https://cli.github.com/), you can also check that an
+archive was built by this repository's release workflow:
+
+    gh attestation verify licheck-<version>-macos-arm64.tar.gz --repo nicunorea/licheck
+
+**Unpack it** anywhere and keep the folder: it holds the `licheck` binary
+(`licheck.exe` on Windows), this README, the changelog and the licenses.
+
+The binaries aren't code-signed yet, so the first run may be blocked:
+
+- **macOS** refuses to run a downloaded binary from an unknown developer.
+  Remove the download mark once, after checking the download:
+
+      xattr -d com.apple.quarantine /path/to/licheck
+
+- **Windows** may warn about a file from the internet. In the file's
+  Properties, tick **Unblock**, or in PowerShell:
+
+      Unblock-File C:\path\to\licheck.exe
+
+licheck doesn't update itself; download a new release to upgrade.
+
+## Build from source
 
     cargo build --release
 
@@ -105,15 +146,16 @@ The binary ends up in `target/release/licheck`.
 ## Use it
 
 licheck runs as a local MCP server over stdio. For Claude Code, run this
-once, using your own path:
+once, with the path to your `licheck` binary (from a release, or
+`target/release/licheck` if you built it):
 
-    claude mcp add licheck -- /path/to/licheck/target/release/licheck
+    claude mcp add licheck -- /path/to/licheck
 
 For Claude Desktop, add this to `claude_desktop_config.json` (quit the app
 first):
 
     "mcpServers": {
-      "licheck": { "command": "/path/to/licheck/target/release/licheck" }
+      "licheck": { "command": "/path/to/licheck" }
     }
 
 Then ask, for example, "check the licenses of /path/to/my/project". The tool,
@@ -145,7 +187,8 @@ NuGet packages folder (for `packages.config` projects, `nuget restore` or
 `msbuild -t:restore -p:RestorePackagesConfig=true`), and `npm ci` fills
 `node_modules`. licheck itself never downloads anything.
 
-After rebuilding licheck, restart the client so it starts the new binary. A
+After upgrading or rebuilding licheck, restart the client so it starts the
+new binary. A
 conversation that was already open may keep the old tool description; start
 a new one to see the current one.
 
