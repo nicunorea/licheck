@@ -144,7 +144,7 @@ Download the archive for your platform from the
 | Windows x64 (also runs on Windows on Arm) | `licheck-<version>-windows-x64.zip` |
 | macOS, Apple silicon | `licheck-<version>-macos-arm64.tar.gz` |
 | macOS, Intel | `licheck-<version>-macos-x64.tar.gz` |
-| Linux x64 (glibc 2.35 or later, e.g. Ubuntu 22.04+, Debian 12+) | `licheck-<version>-linux-x64.tar.gz` |
+| Linux x64 (glibc 2.34 or later, e.g. Ubuntu 22.04+, Debian 12+, RHEL 9+) | `licheck-<version>-linux-x64.tar.gz` |
 
 **Check the download** (optional, recommended). `SHA256SUMS` in the release
 lists each archive's checksum:
