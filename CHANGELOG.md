@@ -17,8 +17,16 @@ notes will say how.
   platform (such as a WebAssembly build's runtime) gets their platform. pnpm
   8 and older lockfiles, and pnpm 13's new format, are reported as not
   supported yet.
-- A folder with both an npm and a pnpm lockfile is an error, and a workspace
-  package without its own lockfile points to the workspace's.
+- **Yarn:** reads `yarn.lock` and the installed packages in `node_modules`.
+  Yarn 2 to 4 projects are read with `nodeLinker: node-modules` (or `pnpm`);
+  Plug'n'Play installs and Yarn 6's new lockfile format are reported as not
+  supported yet. For Yarn 1, packages that aren't installed, such as builds
+  for other platforms, are read from Yarn's cache when it holds the exact
+  tarball the lockfile names. `registry.yarnpkg.com` counts as the public npm
+  registry.
+- A folder with lockfiles of two package managers (npm, pnpm or Yarn) is an
+  error, and a workspace package without its own lockfile points to the
+  workspace's.
 
 ### Changed
 

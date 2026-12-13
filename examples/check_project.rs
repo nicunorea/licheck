@@ -37,7 +37,7 @@ fn main() {
     let readers: Vec<Box<dyn EcosystemReader>> = vec![
         Box::new(CargoReader::new(cargo_home)),
         Box::new(NuGetReader::new(nuget_root)),
-        Box::new(NpmReader::new()),
+        Box::new(NpmReader::new().with_yarn_cache(NpmReader::default_yarn_cache())),
     ];
 
     match check(&project, &readers, CheckOptions::default()) {

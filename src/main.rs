@@ -64,7 +64,8 @@ pub struct CheckRequest {
     #[schemars(
         description = "Absolute path of the project folder: a Cargo project or \
                        workspace, a folder with a .NET solution or project file, or an \
-                       npm or pnpm project with package-lock.json or pnpm-lock.yaml."
+                       npm, pnpm or Yarn project with package-lock.json, pnpm-lock.yaml or \
+                       yarn.lock."
     )]
     pub path: String,
     /// Also list every passed package, not only counts per license.
@@ -93,7 +94,7 @@ impl Licheck {
         description = "Checks the licenses of a project's dependencies against the \
                        project's licheck.toml policy, offline: it reads the lockfiles \
                        and the local package caches, and never uses the network. \
-                       Supports Cargo, NuGet, npm and pnpm. Give an absolute folder path. The \
+                       Supports Cargo, NuGet, npm, pnpm and Yarn. Give an absolute folder path. The \
                        result is license information, not legal advice.",
         output_schema = report_schema(),
         annotations(
@@ -149,7 +150,7 @@ fn run_check(project: &Path, options: CheckOptions) -> Result<Report, String> {
     let readers: Vec<Box<dyn EcosystemReader>> = vec![
         Box::new(CargoReader::new(cargo_home)),
         Box::new(NuGetReader::new(nuget_root)),
-        Box::new(NpmReader::new()),
+        Box::new(NpmReader::new().with_yarn_cache(NpmReader::default_yarn_cache())),
     ];
     check(project, &readers, options).map_err(|error| error.to_string())
 }

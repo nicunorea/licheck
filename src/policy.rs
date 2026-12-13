@@ -389,7 +389,7 @@ pub(crate) fn non_spdx_reason(status: &LicenseStatus) -> Option<String> {
                 None => String::new(),
             };
             format!(
-                "{}; npm and pnpm don't install it on this platform{clue}",
+                "{}; npm, pnpm and Yarn don't install it on this platform{clue}",
                 platform_text(requirement, needed_by.as_deref())
             )
         }
@@ -887,7 +887,7 @@ reason = "Commercial license, contract 42"
         // No setting: review, with the clue.
         let reason = review_reason(judge_npm("", &package));
         assert!(
-            reason.contains("npm and pnpm don't install it on this platform"),
+            reason.contains("npm, pnpm and Yarn don't install it on this platform"),
             "{reason}"
         );
     }

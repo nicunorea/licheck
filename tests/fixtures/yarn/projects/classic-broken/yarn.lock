@@ -1,0 +1,7 @@
+# yarn lockfile v1
+
+
+a@^1.0.0:
+  version "1.0.0"
+<<<<<<< HEAD
+  resolved "https://registry.yarnpkg.com/a/-/a-1.0.0.tgz#aaaa"

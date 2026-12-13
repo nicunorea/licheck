@@ -10,7 +10,7 @@ no Node or Python runtime.
 ## Status
 
 Early, but usable: the MCP server has one tool, `check_licenses`, that checks
-a Cargo, NuGet, npm or pnpm project against your team's policy. See
+a Cargo, NuGet, npm, pnpm or Yarn project against your team's policy. See
 [Use it](#use-it).
 
 A check has these parts. Three **readers** each read a project's exact
@@ -59,8 +59,8 @@ for other platforms (such as `@esbuild/linux-x64` on a Mac) are never
 installed, so their licenses can't be read: they are listed as not installed
 on this platform, with the lockfile's license as an unverified clue, and they
 block a pass unless `[npm] platforms` in the policy rules them out (see
-[Policy file](#policy-file)). Yarn and npm 6 lockfiles are reported as not
-supported yet.
+[Policy file](#policy-file)). npm 6 lockfiles are reported as not supported
+yet.
 
 **pnpm:** reads `pnpm-lock.yaml` (lockfile format 9.0, written by pnpm 9 to
 12) and the installed packages in `node_modules`, so run `pnpm install
@@ -77,8 +77,28 @@ folder has no lockfile of its own, so check the workspace folder. The
 lockfile's first document, which records pnpm itself, is left out with a
 note. pnpm doesn't record which registry a package came from, so registry
 packages have no source. Older formats (pnpm 8 and earlier) and pnpm 13's
-new format are reported as not supported yet. A folder with both an npm and
-a pnpm lockfile is an error, since one of them is out of date.
+new format are reported as not supported yet. A folder with lockfiles of two
+package managers (npm, pnpm or Yarn) is an error, since one of them is out of
+date.
+
+**Yarn:** reads `yarn.lock` and the installed packages in `node_modules`, so
+run `yarn install --immutable` (with Yarn 1, `yarn install --frozen-lockfile`)
+first. As with pnpm, packages are reported as npm and matched by the
+`package.json` of an installed folder, without following links. Yarn 2 to 4
+(lockfile versions 4 to 10) are read when `.yarnrc.yml` sets `nodeLinker:
+node-modules` or `nodeLinker: pnpm`; Yarn's default, Plug'n'Play, keeps
+packages in zip archives and is reported as not supported yet, as is Yarn 6's
+new lockfile format. Builds for other platforms, and packages needed only by
+them, are handled as for pnpm, from the lockfile's `conditions`. A patched
+package (such as TypeScript, which Yarn patches itself) counts as the package
+it patches. Workspaces are the project's own code and aren't listed. Yarn 1's
+lockfile records no platforms, but Yarn 1 downloads every package, builds for
+other platforms included, into its cache and keeps it unpacked there. For a
+package that isn't installed, licheck reads that copy if it is the exact
+tarball the lockfile names, so those builds get their real license. The cache
+is found through `YARN_CACHE_FOLDER` or Yarn's default folder; a
+`cache-folder` setting in `.yarnrc` isn't read. Yarn 1 records Yarn's address
+for the public npm registry, `registry.yarnpkg.com`, which counts as public.
 
 **License text:** what a package declares is turned into an SPDX expression
 where that can be done exactly. Letter case is corrected (`mit` becomes
@@ -109,7 +129,7 @@ they can be cleaned up after upgrades. The result comes as a short text
 summary and as structured data. Without a policy file, it lists the licenses
 your dependencies declare, as a starting point for writing one.
 
-Next: Yarn lockfiles.
+Next: Yarn's Plug'n'Play installs.
 
 A guiding rule: an unknown or guessed license is never passed silently. When
 licheck can't tell, it says so.

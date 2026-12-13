@@ -39,7 +39,8 @@ user reviews the draft and publishes it; never publish it for them.
 - A shared core with an ecosystem "reader" per package manager
   (`src/readers/`): Cargo (Cargo.lock + ~/.cargo/registry), NuGet
   (packages.lock.json or project.assets.json + ~/.nuget/packages), npm
-  (package-lock.json + the project's node_modules).
+  (package-lock.json, pnpm-lock.yaml or yarn.lock + the project's
+  node_modules; Yarn 1 also its cache).
 - Licenses normalized to SPDX expressions (`src/license.rs`), judged against
   the project's `licheck.toml` (`src/policy.rs`), and combined into one
   report (`src/check.rs`).

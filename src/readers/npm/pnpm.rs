@@ -12,23 +12,16 @@
 //! covers pnpm's npm-style "hoisted" layout.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::Deserialize;
-use serde_json::Value;
 
-use super::{MAX_MANIFEST_BYTES, license_from_manifest, skipped_for_platform};
-use crate::model::{DeclaredLicense, Ecosystem, RawDependency};
+use super::packages::{Entry, normalize, resolve, split_key, yaml_options};
 use crate::platform::{Platform, PlatformRequirement};
 use crate::readers::{ReadError, Reading, parse_error, read_limited};
 
 /// A lockfile far larger than this is not one pnpm wrote.
 const MAX_LOCKFILE_BYTES: u64 = 256 * 1024 * 1024;
-
-/// How deep `node_modules` folders may nest. pnpm's own layout needs two
-/// levels; npm-style layouts rarely need more than a handful.
-const MAX_NESTING: usize = 32;
 
 /// Shown when the lockfile starts with pnpm's own document.
 const ENV_DOCUMENT_NOTE: &str = "pnpm-lock.yaml also records the package manager \
@@ -55,18 +48,9 @@ pub(super) fn read(
         return Ok(reading);
     };
     check_version(main, lock_path)?;
-    let lockfile: Lockfile = serde_saphyr::from_str_with_options(main, parse_options(main.len()))
+    let lockfile: Lockfile = serde_saphyr::from_str_with_options(main, yaml_options(main.len()))
         .map_err(|error| parse_error(lock_path, error.to_string()))?;
-
-    let optional = optional_packages(&lockfile.snapshots);
-    let installed = installed_packages(project);
-    let mut dependencies: Vec<RawDependency> = lockfile
-        .packages
-        .iter()
-        .map(|(key, package)| dependency(key, package, &optional, &installed, platform))
-        .collect();
-    inherit_platforms(&lockfile, &optional, &mut dependencies);
-    reading.dependencies = dependencies;
+    reading.dependencies = resolve(project, &entries(&lockfile), platform);
     Ok(reading)
 }
 
@@ -139,207 +123,84 @@ struct Snapshot {
     optional_dependencies: BTreeMap<String, String>,
 }
 
-/// One lockfile entry as a dependency.
-fn dependency(
-    key: &str,
-    package: &Package,
-    optional: &BTreeSet<&str>,
-    installed: &Installed,
-    platform: Option<&Platform>,
-) -> RawDependency {
-    let key = without_suffix(key);
-    let (key_name, key_version) = split_key(key).unwrap_or((key, ""));
-    let name = package.name.clone().unwrap_or_else(|| key_name.to_string());
-    let version = package
-        .version
-        .clone()
-        .unwrap_or_else(|| key_version.to_string());
-    let resolution = &package.resolution;
-
-    let declared = if version.is_empty() {
-        DeclaredLicense::Unreadable(format!("no version for {key} in the lockfile"))
-    } else if resolution.directory.is_some() || resolution.kind.as_deref() == Some("directory") {
-        // A local folder: the project's own code, which licheck doesn't
-        // read, like a Cargo path dependency.
-        DeclaredLicense::LocalPath
-    } else {
-        match installed.get(&(name.clone(), version.clone())) {
-            Some(folders) => license_of(folders, &name, &version),
-            None => {
-                let requirement = PlatformRequirement {
-                    os: package.os.clone(),
-                    cpu: package.cpu.clone(),
-                    libc: package.libc.clone(),
-                };
-                skipped_for_platform(platform, optional.contains(key), requirement, None)
-                    .unwrap_or(DeclaredLicense::NotInCache)
-            }
-        }
-    };
-    RawDependency {
-        name,
-        version,
-        ecosystem: Ecosystem::Npm,
-        source: source_of(resolution),
-        declared,
-    }
-}
-
-/// Gives packages pnpm skipped along with a build for another platform the
-/// status of that build. Such a package, e.g. the runtime of a WebAssembly
-/// build, declares no platform itself, so on its own it would look missing,
-/// and `pnpm install` could never fix that.
-///
-/// A package qualifies only if it isn't installed, is optional, declares no
-/// platform, isn't a direct dependency of the project, and every package
-/// that needs it is for another platform with
-/// the same requirement, directly or through other such packages. Anything
-/// else, e.g. dependents for different platforms, leaves it "not in cache":
-/// one requirement can't say "either", and guessing could hide a package
-/// the project does use.
-fn inherit_platforms(
-    lockfile: &Lockfile,
-    optional: &BTreeSet<&str>,
-    dependencies: &mut [RawDependency],
-) {
-    let graph = Graph::new(lockfile, optional, dependencies);
-    // Decide everything from the original statuses, then apply.
-    let inherited: Vec<(usize, Inherited)> = (0..dependencies.len())
-        .filter(|&index| graph.qualifies(index))
-        .filter_map(|index| {
-            graph
-                .inherited(index, &mut BTreeSet::from([index]))
-                .map(|found| (index, found))
-        })
+/// The lockfile's packages as entries, with who needs whom.
+fn entries(lockfile: &Lockfile) -> Vec<Entry> {
+    let optional = optional_packages(&lockfile.snapshots);
+    let keys: Vec<&str> = lockfile
+        .packages
+        .keys()
+        .map(|key| without_suffix(key))
         .collect();
-    for (index, (requirement, needed_by)) in inherited {
-        dependencies[index].declared = DeclaredLicense::OtherPlatform {
-            requirement,
-            lockfile_license: None,
-            needed_by: Some(needed_by.into_iter().collect::<Vec<_>>().join(", ")),
+    let position: BTreeMap<&str, usize> = keys
+        .iter()
+        .enumerate()
+        .map(|(index, key)| (*key, index))
+        .collect();
+    let mut entries: Vec<Entry> = lockfile
+        .packages
+        .values()
+        .zip(&keys)
+        .map(|(package, key)| entry(key, package, optional.contains(key)))
+        .collect();
+
+    // The package a dependency entry points to. An alias's value is
+    // "real-name@version".
+    let find = |name: &str, version: &str| -> Option<usize> {
+        let version = without_suffix(version);
+        position
+            .get(format!("{name}@{version}").as_str())
+            .or_else(|| position.get(version))
+            .copied()
+    };
+    for (key, snapshot) in &lockfile.snapshots {
+        let Some(&parent) = position.get(without_suffix(key)) else {
+            continue;
         };
-    }
-}
-
-/// A requirement, and the packages for other platforms it comes from.
-type Inherited = (PlatformRequirement, BTreeSet<String>);
-
-/// Who needs whom, by position in the lockfile's package list.
-struct Graph<'a> {
-    dependencies: &'a [RawDependency],
-    /// For each package: is it optional and declares no platform.
-    platformless_optional: Vec<bool>,
-    dependents: BTreeMap<usize, BTreeSet<usize>>,
-    /// Packages the project or a workspace package depends on directly:
-    /// those are used wherever the project runs.
-    direct: BTreeSet<usize>,
-}
-
-impl<'a> Graph<'a> {
-    fn new(
-        lockfile: &Lockfile,
-        optional: &BTreeSet<&str>,
-        dependencies: &'a [RawDependency],
-    ) -> Self {
-        let keys: Vec<&str> = lockfile
-            .packages
-            .keys()
-            .map(|key| without_suffix(key))
-            .collect();
-        let position: BTreeMap<&str, usize> = keys
+        let needs = snapshot
+            .dependencies
             .iter()
-            .enumerate()
-            .map(|(index, key)| (*key, index))
-            .collect();
-        let platformless_optional = lockfile
-            .packages
-            .values()
-            .zip(&keys)
-            .map(|(package, key)| {
-                optional.contains(key)
-                    && package.os.is_empty()
-                    && package.cpu.is_empty()
-                    && package.libc.is_empty()
-            })
-            .collect();
-        // The package a dependency entry points to. An alias's value is
-        // "real-name@version".
-        let find = |name: &str, version: &str| -> Option<usize> {
-            let version = without_suffix(version);
-            position
-                .get(format!("{name}@{version}").as_str())
-                .or_else(|| position.get(version))
-                .copied()
-        };
-        let mut dependents: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-        for (key, snapshot) in &lockfile.snapshots {
-            let Some(&parent) = position.get(without_suffix(key)) else {
-                continue;
-            };
-            let needs = snapshot
-                .dependencies
-                .iter()
-                .chain(&snapshot.optional_dependencies);
-            for (name, version) in needs {
-                if let Some(child) = find(name, version) {
-                    dependents.entry(child).or_default().insert(parent);
-                }
+            .chain(&snapshot.optional_dependencies);
+        for (name, version) in needs {
+            if let Some(child) = find(name, version) {
+                entries[parent].needs.insert(child);
             }
         }
-        let direct = lockfile
-            .importers
-            .values()
-            .flat_map(|importer| {
-                importer
-                    .dependencies
-                    .iter()
-                    .chain(&importer.dev_dependencies)
-                    .chain(&importer.optional_dependencies)
-            })
-            .filter_map(|(name, dependency)| find(name, &dependency.version))
-            .collect();
-        Self {
-            dependencies,
-            platformless_optional,
-            dependents,
-            direct,
+    }
+    let direct = lockfile.importers.values().flat_map(|importer| {
+        importer
+            .dependencies
+            .iter()
+            .chain(&importer.dev_dependencies)
+            .chain(&importer.optional_dependencies)
+    });
+    for (name, dependency) in direct {
+        if let Some(index) = find(name, &dependency.version) {
+            entries[index].direct = true;
         }
     }
+    entries
+}
 
-    /// Not installed, optional, no platform of its own, and not a direct
-    /// dependency of the project.
-    fn qualifies(&self, index: usize) -> bool {
-        self.dependencies[index].declared == DeclaredLicense::NotInCache
-            && self.platformless_optional[index]
-            && !self.direct.contains(&index)
-    }
-
-    /// The requirement every dependent of `index` agrees on, if any.
-    /// `visiting` guards against cycles: a cycle gives no answer.
-    fn inherited(&self, index: usize, visiting: &mut BTreeSet<usize>) -> Option<Inherited> {
-        let parents = self.dependents.get(&index)?;
-        let mut agreed: Option<Inherited> = None;
-        for &parent in parents {
-            let found = match &self.dependencies[parent].declared {
-                DeclaredLicense::OtherPlatform { requirement, .. } => {
-                    let package = &self.dependencies[parent];
-                    let name = format!("{} {}", package.name, package.version);
-                    (requirement.clone(), BTreeSet::from([name]))
-                }
-                _ if self.qualifies(parent) && visiting.insert(parent) => {
-                    let found = self.inherited(parent, visiting);
-                    visiting.remove(&parent);
-                    found?
-                }
-                _ => return None,
-            };
-            match &mut agreed {
-                None => agreed = Some(found),
-                Some((requirement, names)) if *requirement == found.0 => names.extend(found.1),
-                Some(_) => return None,
-            }
-        }
-        agreed
+/// One lockfile package as an entry. `key` is without its suffixes.
+fn entry(key: &str, package: &Package, optional: bool) -> Entry {
+    let (key_name, key_version) = split_key(key).unwrap_or((key, ""));
+    let resolution = &package.resolution;
+    Entry {
+        name: package.name.clone().unwrap_or_else(|| key_name.to_string()),
+        version: package
+            .version
+            .clone()
+            .unwrap_or_else(|| key_version.to_string()),
+        key: key.to_string(),
+        source: source_of(resolution),
+        local: resolution.directory.is_some() || resolution.kind.as_deref() == Some("directory"),
+        requirement: PlatformRequirement {
+            os: package.os.clone(),
+            cpu: package.cpu.clone(),
+            libc: package.libc.clone(),
+        },
+        optional,
+        ..Entry::default()
     }
 }
 
@@ -371,114 +232,6 @@ fn optional_packages(snapshots: &BTreeMap<String, Snapshot>) -> BTreeSet<&str> {
         .collect()
 }
 
-/// The license of an installed package. Copies of one version are
-/// normally identical (pnpm links them from one store), but a version from
-/// a registry and a same-named tarball could differ: then nothing is
-/// guessed.
-fn license_of(folders: &[PathBuf], name: &str, version: &str) -> DeclaredLicense {
-    let mut first: Option<(DeclaredLicense, Value)> = None;
-    for folder in folders {
-        let manifest = match read_manifest(&folder.join("package.json")) {
-            Ok(manifest) => manifest,
-            Err(reason) => return DeclaredLicense::Unreadable(reason),
-        };
-        let fields = license_fields(&manifest);
-        match &first {
-            None => first = Some((license_from_manifest(&manifest, folder), fields)),
-            Some((_, first_fields)) if *first_fields == fields => {}
-            Some(_) => {
-                return DeclaredLicense::Unreadable(format!(
-                    "node_modules has {} copies of {name} {version} that declare \
-                     different licenses",
-                    folders.len()
-                ));
-            }
-        }
-    }
-    first.map_or(DeclaredLicense::NotInCache, |(declared, _)| declared)
-}
-
-/// The `license` and `licenses` fields, to compare copies.
-fn license_fields(manifest: &Value) -> Value {
-    Value::Array(vec![
-        manifest.get("license").cloned().unwrap_or(Value::Null),
-        manifest.get("licenses").cloned().unwrap_or(Value::Null),
-    ])
-}
-
-fn read_manifest(path: &Path) -> Result<Value, String> {
-    let text = read_limited(path, MAX_MANIFEST_BYTES)?;
-    serde_json::from_str(&text)
-        .map_err(|error| format!("could not parse {}: {error}", path.display()))
-}
-
-/// Installed package folders by name and version.
-type Installed = BTreeMap<(String, String), Vec<PathBuf>>;
-
-/// Every real package folder under the project's `node_modules`, found by
-/// reading folders only. Links are not followed: in pnpm's layout the
-/// top-level entries are links into `.pnpm`, and a link could point
-/// anywhere.
-fn installed_packages(project: &Path) -> Installed {
-    let mut found = Installed::new();
-    add_node_modules(&project.join("node_modules"), 0, &mut found);
-    found
-}
-
-/// The packages in one `node_modules` folder.
-fn add_node_modules(folder: &Path, depth: usize, found: &mut Installed) {
-    if depth > MAX_NESTING {
-        return;
-    }
-    for entry in real_folders(folder) {
-        let name = entry.file_name().unwrap_or_default().to_string_lossy();
-        if name == ".pnpm" {
-            // pnpm's virtual store: one folder per package and peer set,
-            // each with its own node_modules.
-            for store_entry in real_folders(&entry) {
-                add_node_modules(&store_entry.join("node_modules"), depth + 1, found);
-            }
-        } else if name.starts_with('.') {
-            // .bin, .cache and other tool folders.
-        } else if name.starts_with('@') {
-            for package in real_folders(&entry) {
-                add_package(&package, depth, found);
-            }
-        } else {
-            add_package(&entry, depth, found);
-        }
-    }
-}
-
-fn add_package(folder: &Path, depth: usize, found: &mut Installed) {
-    if let Ok(manifest) = read_manifest(&folder.join("package.json")) {
-        let name = manifest.get("name").and_then(Value::as_str);
-        let version = manifest.get("version").and_then(Value::as_str);
-        if let (Some(name), Some(version)) = (name, version) {
-            found
-                .entry((name.to_string(), version.to_string()))
-                .or_default()
-                .push(folder.to_path_buf());
-        }
-    }
-    add_node_modules(&folder.join("node_modules"), depth + 1, found);
-}
-
-/// The folders directly in `folder`, sorted, without links (Windows
-/// junctions count as links). Nothing if `folder` can't be read.
-fn real_folders(folder: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(folder) else {
-        return Vec::new();
-    };
-    let mut folders: Vec<PathBuf> = entries
-        .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .map(|entry| entry.path())
-        .collect();
-    folders.sort();
-    folders
-}
-
 /// A lockfile key without its peer and patch suffixes: "c@1.0.0" for
 /// "c@1.0.0(a@2.0.0)(patch_hash=x)". Groups can nest.
 fn without_suffix(key: &str) -> &str {
@@ -505,21 +258,6 @@ fn without_suffix(key: &str) -> &str {
         }
     }
     key
-}
-
-/// "name@version" split at the `@` that ends the name; a scoped name
-/// starts with its own `@`.
-fn split_key(key: &str) -> Option<(&str, &str)> {
-    let at = key.get(1..)?.find('@')? + 1;
-    Some((&key[..at], &key[at + 1..]))
-}
-
-/// The lockfile as pnpm reads it: without a byte-order mark, with LF line
-/// endings (a Windows checkout may have CRLF).
-fn normalize(text: &str) -> String {
-    text.strip_prefix('\u{feff}')
-        .unwrap_or(text)
-        .replace("\r\n", "\n")
 }
 
 /// The documents in a lockfile.
@@ -583,23 +321,6 @@ fn next_format(lock_path: &Path) -> ReadError {
     }
 }
 
-/// Parser limits that grow with the document, as pnpm's own do: every YAML
-/// node or event takes at least one byte, so a real lockfile never hits
-/// them, while the other default limits stay as safety caps.
-fn parse_options(document_len: usize) -> serde_saphyr::Options {
-    let mut budget = serde_saphyr::Budget::default();
-    budget.max_events = budget.max_events.max(document_len);
-    budget.max_nodes = budget.max_nodes.max(document_len);
-    budget.max_total_scalar_bytes = budget.max_total_scalar_bytes.max(document_len);
-    // Peer suffixes can make a key longer than YAML's usual 1,024 characters.
-    budget.simple_key_max_lookahead = 1024 * 1024;
-    let mut options = serde_saphyr::Options::default();
-    options.budget = Some(budget);
-    // Error messages name the line and column; no lockfile excerpts.
-    options.with_snippet = false;
-    options
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,18 +333,6 @@ mod tests {
         assert_eq!(without_suffix("a@1.0.0(patch_hash=abc)"), "a@1.0.0");
         // Unbalanced: left as it is.
         assert_eq!(without_suffix("a@1.0.0)"), "a@1.0.0)");
-    }
-
-    #[test]
-    fn keys_split_after_the_name() {
-        assert_eq!(split_key("a@1.0.0"), Some(("a", "1.0.0")));
-        assert_eq!(split_key("@s/b@2.0.0"), Some(("@s/b", "2.0.0")));
-        assert_eq!(
-            split_key("c@https://example.com/c.tgz"),
-            Some(("c", "https://example.com/c.tgz"))
-        );
-        assert_eq!(split_key("no-version"), None);
-        assert_eq!(split_key("@s/no-version"), None);
     }
 
     #[test]
@@ -648,14 +357,6 @@ mod tests {
                 has_env: true,
                 main: None
             }
-        );
-    }
-
-    #[test]
-    fn crlf_and_a_byte_order_mark_are_normalized() {
-        assert_eq!(
-            normalize("\u{feff}---\r\nenv: 1\r\n---\r\nmain: 2\r\n"),
-            "---\nenv: 1\n---\nmain: 2\n"
         );
     }
 

@@ -1,6 +1,7 @@
 //! Reader for npm projects: `package-lock.json` (or `npm-shrinkwrap.json`)
 //! plus the installed packages in the project's `node_modules`. pnpm
-//! projects (`pnpm-lock.yaml`) are read by the `pnpm` module.
+//! projects (`pnpm-lock.yaml`) are read by the `pnpm` module, Yarn
+//! projects (`yarn.lock`) by the `yarn` module.
 //!
 //! npm's own cache (`~/.npm/_cacache`) holds compressed tarballs, not
 //! readable folders, so the readable copy of each package is the one
@@ -20,19 +21,26 @@ use crate::readers::{
     EcosystemReader, ReadError, Reading, parse_error, read_json, read_limited, relative_inside,
 };
 
+mod packages;
 mod pnpm;
+mod yarn;
+mod yarn_classic;
 
 /// An installed `package.json` far larger than this is not a manifest.
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 /// Reads npm projects. Unlike the Cargo and NuGet readers it needs no cache
 /// folder: installed packages live inside the project, in `node_modules`.
+/// Only Yarn 1 projects also use Yarn's cache, for packages that aren't
+/// installed.
 #[derive(Debug)]
 pub struct NpmReader {
     /// The platform `node_modules` was installed for, to tell packages for
     /// other platforms from missing ones. `None` if unknown: then no package
     /// is taken to be for another platform.
     platform: Option<Platform>,
+    /// Yarn 1's cache folder (its `v6` folder), if any.
+    yarn_cache: Option<PathBuf>,
 }
 
 impl Default for NpmReader {
@@ -50,7 +58,31 @@ impl NpmReader {
     /// A reader for projects installed on `platform`. Tests use this, so
     /// their results don't depend on the machine they run on.
     pub fn for_platform(platform: Option<Platform>) -> Self {
-        Self { platform }
+        Self {
+            platform,
+            yarn_cache: None,
+        }
+    }
+
+    /// Also reads Yarn 1 packages that aren't installed from Yarn's cache
+    /// at `folder` (its `v6` folder). Tests pass a fixture folder here;
+    /// real use passes `default_yarn_cache()`.
+    pub fn with_yarn_cache(mut self, folder: Option<PathBuf>) -> Self {
+        self.yarn_cache = folder;
+        self
+    }
+
+    /// Where Yarn 1 keeps its cache on this machine: `YARN_CACHE_FOLDER` if
+    /// set, else Yarn's default for the system. `None` if there is none to
+    /// read, which only means Yarn 1 packages that aren't installed can't
+    /// be read.
+    pub fn default_yarn_cache() -> Option<PathBuf> {
+        yarn_classic::cache_folder(
+            std::env::var_os("YARN_CACHE_FOLDER"),
+            std::env::home_dir(),
+            std::env::var_os("LOCALAPPDATA"),
+            std::env::var_os("XDG_CACHE_HOME"),
+        )
     }
 }
 
@@ -67,6 +99,14 @@ impl EcosystemReader for NpmReader {
         let lock_path = match lockfile_path(project)? {
             Lock::Npm(path) => path,
             Lock::Pnpm(path) => return pnpm::read(project, &path, self.platform.as_ref()),
+            Lock::Yarn(path) => {
+                return yarn::read(
+                    project,
+                    &path,
+                    self.platform.as_ref(),
+                    self.yarn_cache.as_deref(),
+                );
+            }
         };
         let lockfile: Lockfile = read_json(&lock_path)?;
         match lockfile.lockfile_version {
@@ -187,35 +227,40 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
 enum Lock {
     Npm(PathBuf),
     Pnpm(PathBuf),
+    Yarn(PathBuf),
 }
 
 /// The lockfiles licheck reads, in the order npm prefers its own.
-const LOCKFILES: [&str; 3] = ["npm-shrinkwrap.json", "package-lock.json", "pnpm-lock.yaml"];
+const LOCKFILES: [&str; 4] = [
+    "npm-shrinkwrap.json",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+];
 
 /// The project's lockfile: `npm-shrinkwrap.json` if present (npm prefers
-/// it), else `package-lock.json`, else `pnpm-lock.yaml`. Both an npm and a
-/// pnpm lockfile is an error: one is out of date, and licheck can't tell
-/// which. yarn lockfiles are reported, not skipped.
+/// it), else `package-lock.json`, or `pnpm-lock.yaml`, or `yarn.lock`.
+/// Lockfiles of two package managers are an error: one is out of date, and
+/// licheck can't tell which.
 fn lockfile_path(project: &Path) -> Result<Lock, ReadError> {
     let npm = LOCKFILES[..2]
         .iter()
         .map(|name| project.join(name))
-        .find(|path| path.is_file());
-    let pnpm = Some(project.join("pnpm-lock.yaml")).filter(|path| path.is_file());
-    match (npm, pnpm) {
+        .find(|path| path.is_file())
+        .map(Lock::Npm);
+    let file = |name: &str| Some(project.join(name)).filter(|path| path.is_file());
+    let pnpm = file("pnpm-lock.yaml").map(Lock::Pnpm);
+    let yarn = file("yarn.lock").map(Lock::Yarn);
+    let mut found = [npm, pnpm, yarn].into_iter().flatten();
+    match (found.next(), found.next()) {
         (Some(first), Some(second)) => {
-            return Err(ReadError::SeveralLockfiles { first, second });
+            return Err(ReadError::SeveralLockfiles {
+                first: first.into_path(),
+                second: second.into_path(),
+            });
         }
-        (Some(path), None) => return Ok(Lock::Npm(path)),
-        (None, Some(path)) => return Ok(Lock::Pnpm(path)),
-        (None, None) => {}
-    }
-    let yarn = project.join("yarn.lock");
-    if yarn.is_file() {
-        return Err(ReadError::Unsupported {
-            path: yarn,
-            reason: "yarn projects are not supported yet",
-        });
+        (Some(lock), None) => return Ok(lock),
+        _ => {}
     }
     // A workspace package has no lockfile of its own: the workspace's is in
     // a folder above it.
@@ -233,8 +278,16 @@ fn lockfile_path(project: &Path) -> Result<Lock, ReadError> {
     }
     Err(ReadError::MissingLockfile {
         path: project.join("package-lock.json"),
-        hint: "run `npm install` (or `pnpm install`) to create it",
+        hint: "run `npm install` (or `pnpm install` or `yarn install`) to create it",
     })
+}
+
+impl Lock {
+    fn into_path(self) -> PathBuf {
+        match self {
+            Lock::Npm(path) | Lock::Pnpm(path) | Lock::Yarn(path) => path,
+        }
+    }
 }
 
 /// `package-lock.json`: the parts licheck needs.

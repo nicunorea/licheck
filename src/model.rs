@@ -78,13 +78,19 @@ const PUBLIC_SOURCES: [(Ecosystem, &str); 3] = [
 ];
 
 /// npm records each package's tarball URL, so the public registry is a
-/// prefix rather than a whole value.
-const NPM_PUBLIC_REGISTRY: &str = "https://registry.npmjs.org/";
+/// prefix rather than a whole value. Yarn 1 records Yarn's address for the
+/// same registry.
+const NPM_PUBLIC_REGISTRIES: [&str; 2] = [
+    "https://registry.npmjs.org/",
+    "https://registry.yarnpkg.com/",
+];
 
 /// True if `source` is the public registry of `ecosystem`.
 pub fn is_public_source(ecosystem: Ecosystem, source: &str) -> bool {
     if ecosystem == Ecosystem::Npm {
-        return source.starts_with(NPM_PUBLIC_REGISTRY);
+        return NPM_PUBLIC_REGISTRIES
+            .iter()
+            .any(|registry| source.starts_with(registry));
     }
     PUBLIC_SOURCES.iter().any(|(public_ecosystem, public)| {
         *public_ecosystem == ecosystem && public.eq_ignore_ascii_case(source)
@@ -112,6 +118,14 @@ mod tests {
         assert!(!is_public_source(
             Ecosystem::Cargo,
             "sparse+https://example.com/index/"
+        ));
+        assert!(is_public_source(
+            Ecosystem::Npm,
+            "https://registry.yarnpkg.com/a/-/a-1.0.0.tgz"
+        ));
+        assert!(!is_public_source(
+            Ecosystem::Npm,
+            "https://registry.yarnpkg.com.example.com/a/-/a-1.0.0.tgz"
         ));
         // nuget.org is not a Cargo registry.
         assert!(!is_public_source(

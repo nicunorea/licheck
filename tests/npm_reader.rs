@@ -211,19 +211,12 @@ fn lockfile_version_1_is_reported_as_unsupported() {
 }
 
 #[test]
-fn yarn_projects_are_reported_as_unsupported() {
-    match NpmReader::new().read(&project("yarn-only")) {
-        Err(ReadError::Unsupported { reason, .. }) => assert!(reason.contains("yarn"), "{reason}"),
-        other => panic!("expected Unsupported, got {other:?}"),
-    }
-}
-
-#[test]
 fn no_lockfile_is_reported_with_a_hint() {
     match NpmReader::new().read(&project("no-lock")) {
         Err(ReadError::MissingLockfile { hint, .. }) => {
             assert!(hint.contains("npm install"), "{hint}");
             assert!(hint.contains("pnpm install"), "{hint}");
+            assert!(hint.contains("yarn install"), "{hint}");
         }
         other => panic!("expected MissingLockfile, got {other:?}"),
     }
