@@ -1,0 +1,5 @@
+<Project>
+  <ItemGroup>
+    <PackageReference Include="Fx.Shared" Version="2.0.0" />
+  </ItemGroup>
+</Project>

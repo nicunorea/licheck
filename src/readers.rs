@@ -27,9 +27,35 @@ pub trait EcosystemReader: Send + Sync {
     /// Lists every dependency with its declared license.
     ///
     /// A problem with one package (not in cache, no license field) is
-    /// reported through `DeclaredLicense`, not as an error. An error means
-    /// the whole read failed and there are no results.
-    fn read(&self, project: &Path) -> Result<Vec<RawDependency>, ReadError>;
+    /// reported through `DeclaredLicense`, not as an error. A part of the
+    /// project that can't be read, such as one project of a solution, goes
+    /// in `Reading::failures`. An error means the whole read failed and
+    /// there are no results.
+    fn read(&self, project: &Path) -> Result<Reading, ReadError>;
+}
+
+/// What a reader found in a project.
+#[derive(Debug, Default)]
+pub struct Reading {
+    /// Every dependency read, with its declared license.
+    pub dependencies: Vec<RawDependency>,
+    /// Parts of the project that couldn't be read, e.g. one project of a
+    /// solution without restore output. Their packages are missing from
+    /// `dependencies`, so the check is incomplete.
+    pub failures: Vec<ReadError>,
+    /// Facts worth showing that don't change the outcome, e.g. projects
+    /// skipped because they use no packages.
+    pub notes: Vec<String>,
+}
+
+impl From<Vec<RawDependency>> for Reading {
+    /// A complete reading: every dependency, no failures, no notes.
+    fn from(dependencies: Vec<RawDependency>) -> Self {
+        Self {
+            dependencies,
+            ..Self::default()
+        }
+    }
 }
 
 /// Why a reader could not produce any results for a project.

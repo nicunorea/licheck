@@ -17,6 +17,7 @@ fn read_project(name: &str) -> Vec<RawDependency> {
     NpmReader::new()
         .read(&project(name))
         .expect("fixture project should be readable")
+        .dependencies
 }
 
 /// The one dependency with this name and version.

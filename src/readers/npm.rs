@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::model::{DeclaredLicense, Ecosystem, RawDependency};
 use crate::readers::{
-    EcosystemReader, ReadError, parse_error, read_json, read_limited, relative_inside,
+    EcosystemReader, ReadError, Reading, parse_error, read_json, read_limited, relative_inside,
 };
 
 /// An installed `package.json` far larger than this is not a manifest.
@@ -41,7 +41,7 @@ impl EcosystemReader for NpmReader {
         project.join("package.json").is_file()
     }
 
-    fn read(&self, project: &Path) -> Result<Vec<RawDependency>, ReadError> {
+    fn read(&self, project: &Path) -> Result<Reading, ReadError> {
         let lock_path = lockfile_path(project)?;
         let lockfile: Lockfile = read_json(&lock_path)?;
         match lockfile.lockfile_version {
@@ -97,7 +97,7 @@ impl EcosystemReader for NpmReader {
                 declared,
             });
         }
-        Ok(deps)
+        Ok(deps.into())
     }
 }
 

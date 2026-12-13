@@ -188,6 +188,34 @@ fn packages_missing_from_the_cache_get_a_download_hint() {
 }
 
 #[test]
+fn a_partly_read_solution_is_incomplete_but_shows_what_was_read() {
+    // WithPackages passes, Unrestored can't be read, NoPackages is skipped.
+    let report = report("partial-nuget");
+    assert_eq!(report.outcome, Outcome::Incomplete);
+    assert_eq!(report.passed.count, 1);
+    assert_eq!(report.errors.len(), 1);
+    assert!(
+        report.errors[0].message.contains("Unrestored"),
+        "{}",
+        report.errors[0].message
+    );
+    assert_eq!(report.notes.len(), 1);
+    assert_eq!(report.notes[0].ecosystem, Ecosystem::NuGet);
+    // Its package may be in the part that failed, so it isn't "unused".
+    assert!(
+        report.unused_exceptions.is_empty(),
+        "{:?}",
+        report.unused_exceptions
+    );
+    let text = report.to_text();
+    assert!(text.starts_with("licheck: INCOMPLETE"), "{text}");
+    assert!(
+        text.contains("\nNotes:\n  nuget: 1 project uses no NuGet packages"),
+        "{text}"
+    );
+}
+
+#[test]
 fn nuget_packages_missing_from_the_cache_get_a_restore_hint() {
     // The NuGet reader's own fixture project has Fx.NotCached.
     let report = check(

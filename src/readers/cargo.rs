@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::model::{DeclaredLicense, Ecosystem, RawDependency};
-use crate::readers::{EcosystemReader, ReadError};
+use crate::readers::{EcosystemReader, ReadError, Reading};
 
 /// Reads a Cargo project's dependencies and what each one declares about its
 /// license, using only `Cargo.lock` and the local Cargo cache.
@@ -99,7 +99,7 @@ impl EcosystemReader for CargoReader {
         project.join("Cargo.toml").is_file()
     }
 
-    fn read(&self, project: &Path) -> Result<Vec<RawDependency>, ReadError> {
+    fn read(&self, project: &Path) -> Result<Reading, ReadError> {
         let lock_path = project.join("Cargo.lock");
         if !lock_path.is_file() {
             return Err(ReadError::MissingLockfile {
@@ -138,7 +138,7 @@ impl EcosystemReader for CargoReader {
                 declared,
             });
         }
-        Ok(deps)
+        Ok(deps.into())
     }
 }
 

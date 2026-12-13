@@ -26,6 +26,7 @@ fn read_project(name: &str) -> Vec<RawDependency> {
     reader()
         .read(&project(name))
         .expect("fixture project should be readable")
+        .dependencies
 }
 
 /// The declared license of one package. Fails the test unless the package is
@@ -116,7 +117,8 @@ fn empty_packages_folder_means_not_in_cache() {
     let reader = NuGetReader::new(fixtures().join("no-such-packages-folder"));
     let deps = reader
         .read(&project("solution"))
-        .expect("a missing packages folder is not an error");
+        .expect("a missing packages folder is not an error")
+        .dependencies;
     for dep in &deps {
         assert_eq!(dep.declared, DeclaredLicense::NotInCache, "{}", dep.name);
     }
@@ -257,9 +259,96 @@ fn package_used_by_two_projects_is_listed_once() {
 
 #[test]
 fn project_files_in_bin_and_hidden_folders_are_not_read() {
-    // Decoy.csproj and Hidden.csproj have no restore output. If either were
-    // read, the whole read would fail with MissingLockfile.
-    assert!(reader().read(&project("solution")).is_ok());
+    // Decoy.csproj and Hidden.csproj are SDK projects without restore
+    // output. If either were read, it would be a failure.
+    let reading = reader()
+        .read(&project("solution"))
+        .expect("solution should be readable");
+    assert!(reading.failures.is_empty(), "{:?}", reading.failures);
+    assert!(reading.notes.is_empty(), "{:?}", reading.notes);
+}
+
+// --- projects without packages, and partial reads ---------------------------
+
+#[test]
+fn legacy_project_without_packages_is_skipped_with_a_note() {
+    let reading = reader()
+        .read(&project("legacy-solution"))
+        .expect("legacy solution should be readable");
+    assert!(reading.failures.is_empty(), "{:?}", reading.failures);
+    let names: Vec<&str> = reading
+        .dependencies
+        .iter()
+        .map(|dep| dep.name.as_str())
+        .collect();
+    assert_eq!(names, ["Fx.Expression"]);
+    let skipped = PathBuf::from("NoPackages").join("NoPackages.csproj");
+    assert_eq!(reading.notes.len(), 1);
+    assert!(
+        reading.notes[0].starts_with(&format!(
+            "1 project uses no NuGet packages and was skipped: {}.",
+            skipped.display()
+        )),
+        "{}",
+        reading.notes[0]
+    );
+    assert!(
+        reading.notes[0].contains("Files they import aren't checked"),
+        "{}",
+        reading.notes[0]
+    );
+}
+
+#[test]
+fn only_projects_without_packages_read_as_empty_not_as_an_error() {
+    let reading = reader()
+        .read(&project("legacy-solution").join("NoPackages"))
+        .expect("a project without packages is not an error");
+    assert!(reading.dependencies.is_empty());
+    assert!(reading.failures.is_empty());
+    assert_eq!(reading.notes.len(), 1);
+}
+
+#[test]
+fn one_unrestored_project_does_not_hide_the_others() {
+    let reading = reader()
+        .read(&project("legacy-mixed"))
+        .expect("the readable project should still be read");
+    let names: Vec<&str> = reading
+        .dependencies
+        .iter()
+        .map(|dep| dep.name.as_str())
+        .collect();
+    assert_eq!(names, ["Fx.Expression"]);
+    assert_eq!(reading.failures.len(), 1);
+    match &reading.failures[0] {
+        ReadError::MissingLockfile { path, .. } => assert_eq!(
+            path,
+            &project("legacy-mixed").join("Unrestored/packages.lock.json")
+        ),
+        other => panic!("expected MissingLockfile, got {other:?}"),
+    }
+    assert!(reading.notes.is_empty(), "{:?}", reading.notes);
+}
+
+#[test]
+fn projects_that_may_use_packages_are_never_skipped() {
+    // Each is one old-style project without restore output: a
+    // PackageReference, a HintPath into a packages folder, a
+    // PackageReference in a Directory.Build.props above it, SDK imports, or
+    // a project file that can't be parsed.
+    for name in [
+        "legacy-package-reference",
+        "legacy-hint-path",
+        "legacy-directory-build",
+        "legacy-sdk-import",
+        "legacy-unparsable",
+    ] {
+        match reader().read(&project(name)) {
+            Err(ReadError::MissingLockfile { .. }) => {}
+            other => panic!("{name}: expected MissingLockfile, got {other:?}"),
+        }
+    }
 }
 
 // --- detect and whole-read errors ------------------------------------------

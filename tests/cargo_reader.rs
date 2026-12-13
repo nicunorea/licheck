@@ -27,6 +27,7 @@ fn read_project(name: &str) -> Vec<RawDependency> {
     reader()
         .read(&fixtures().join("projects").join(name))
         .expect("fixture project should be readable")
+        .dependencies
 }
 
 /// The declared license of one package. Fails the test unless the package is
@@ -217,7 +218,8 @@ fn empty_cargo_home_means_not_in_cache() {
     let reader = CargoReader::new(fixtures().join("no-such-cargo-home"));
     let deps = reader
         .read(&fixtures().join("projects/registry"))
-        .expect("a missing cache is not an error");
+        .expect("a missing cache is not an error")
+        .dependencies;
     let unreadable_anyway = ["fx-odd-source", "fx-bad-registry-url"];
     for dep in deps
         .iter()

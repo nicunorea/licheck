@@ -61,6 +61,9 @@ pub struct Report {
     /// What to do next about packages that could not be checked, one per
     /// ecosystem. Hints never change the outcome.
     pub hints: Vec<Hint>,
+    /// Facts about the reading that don't change the outcome, e.g. projects
+    /// skipped because they use no packages.
+    pub notes: Vec<ReaderNote>,
     pub passed: PassedSummary,
     /// SPDX expressions found and how many packages declare each. Filled
     /// only when there is no policy, as a starting point for writing one.
@@ -94,6 +97,13 @@ pub struct EcosystemSummary {
 /// A suggested next step for one ecosystem.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Hint {
+    pub ecosystem: Ecosystem,
+    pub message: String,
+}
+
+/// Something one ecosystem's reader wants known, such as skipped projects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ReaderNote {
     pub ecosystem: Ecosystem,
     pub message: String,
 }
@@ -171,6 +181,7 @@ pub fn check(
         needs_decision: Vec::new(),
         could_not_check: Vec::new(),
         hints: Vec::new(),
+        notes: Vec::new(),
         passed: PassedSummary::default(),
         licenses_found: Vec::new(),
         unused_exceptions: Vec::new(),
@@ -181,13 +192,30 @@ pub fn check(
     let mut read_ecosystems = Vec::new();
     for reader in detected {
         match reader.read(project) {
-            Ok(deps) => {
+            Ok(reading) => {
+                let ecosystem = reader.ecosystem();
                 report.ecosystems.push(EcosystemSummary {
-                    ecosystem: reader.ecosystem(),
-                    packages: deps.len(),
+                    ecosystem,
+                    packages: reading.dependencies.len(),
                 });
-                read_ecosystems.push(reader.ecosystem());
-                all_deps.extend(deps);
+                // Only a complete reading can tell an exception is unused:
+                // its package may be in the part that failed.
+                if reading.failures.is_empty() {
+                    read_ecosystems.push(ecosystem);
+                }
+                report
+                    .errors
+                    .extend(reading.failures.iter().map(|failure| ReaderFailure {
+                        ecosystem,
+                        message: failure.to_string(),
+                    }));
+                report.notes.extend(
+                    reading
+                        .notes
+                        .into_iter()
+                        .map(|message| ReaderNote { ecosystem, message }),
+                );
+                all_deps.extend(reading.dependencies);
             }
             Err(error) => report.errors.push(ReaderFailure {
                 ecosystem: reader.ecosystem(),
@@ -542,6 +570,17 @@ impl Report {
                     let _ = write!(out, " (from {source})");
                 }
                 out.push('\n');
+            }
+        }
+        if !self.notes.is_empty() {
+            let _ = writeln!(out, "\nNotes:");
+            for note in &self.notes {
+                let _ = writeln!(
+                    out,
+                    "  {}: {}",
+                    ecosystem_name(note.ecosystem),
+                    note.message
+                );
             }
         }
         let _ = writeln!(out, "\n{DISCLAIMER}");

@@ -40,13 +40,20 @@ fn main() {
     for reader in readers.iter().filter(|reader| reader.detect(&project)) {
         found = true;
         let ecosystem = format!("{:?}", reader.ecosystem()).to_lowercase();
-        let deps = match reader.read(&project) {
-            Ok(deps) => deps,
+        let reading = match reader.read(&project) {
+            Ok(reading) => reading,
             Err(error) => {
                 eprintln!("{ecosystem}: error: {error}");
                 continue;
             }
         };
+        for failure in &reading.failures {
+            eprintln!("{ecosystem}: not read: {failure}");
+        }
+        for note in &reading.notes {
+            eprintln!("{ecosystem}: note: {note}");
+        }
+        let deps = reading.dependencies;
         for dep in &deps {
             eprintln!(
                 "{ecosystem} {} {}  declared: {}  ->  {}",

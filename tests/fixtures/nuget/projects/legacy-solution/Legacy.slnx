@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="WithPackages/WithPackages.csproj" />
+  <Project Path="NoPackages/NoPackages.csproj" />
+</Solution>

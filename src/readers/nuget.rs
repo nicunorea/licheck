@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::model::{DeclaredLicense, Ecosystem, RawDependency};
 use crate::readers::{
-    EcosystemReader, ReadError, parse_error, read_json, read_limited, relative_inside,
+    EcosystemReader, ReadError, Reading, parse_error, read_json, read_limited, relative_inside,
 };
 
 /// Real `.nuspec` files are a few KB. Larger ones are not read.
@@ -20,6 +20,10 @@ const MAX_METADATA_BYTES: u64 = 64 * 1024;
 
 /// A `packages.config` far larger than this is not a package list.
 const MAX_PACKAGES_CONFIG_BYTES: u64 = 1024 * 1024;
+
+/// Project files and `Directory.Build.*` files are rarely over a few hundred
+/// KB. Larger ones are not read, and the project is reported, not skipped.
+const MAX_PROJECT_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// File extensions of the project types NuGet restores.
 const PROJECT_EXTENSIONS: [&str; 3] = ["csproj", "fsproj", "vbproj"];
@@ -106,7 +110,7 @@ impl EcosystemReader for NuGetReader {
         })
     }
 
-    fn read(&self, project: &Path) -> Result<Vec<RawDependency>, ReadError> {
+    fn read(&self, project: &Path) -> Result<Reading, ReadError> {
         let mut project_files = Vec::new();
         find_project_files(project, &mut project_files);
         if project_files.is_empty() {
@@ -119,14 +123,30 @@ impl EcosystemReader for NuGetReader {
         // NuGet ids and versions are case-insensitive, and "1.2.3.0" is
         // "1.2.3". The first spelling seen wins.
         let mut seen = HashSet::new();
-        let mut deps = Vec::new();
+        let mut reading = Reading::default();
+        let mut skipped = Vec::new();
+        let mut any_read = false;
+        // One project that can't be read doesn't hide the others: its error
+        // is reported with whatever the other projects declare.
         for project_file in &project_files {
-            for (id, version) in locked_packages(project_file, project)? {
+            let packages = match locked_packages(project_file, project) {
+                Ok(Some(packages)) => packages,
+                Ok(None) => {
+                    skipped.push(project_file);
+                    continue;
+                }
+                Err(error) => {
+                    reading.failures.push(error);
+                    continue;
+                }
+            };
+            any_read = true;
+            for (id, version) in packages {
                 if !seen.insert((id.to_lowercase(), normalize_version(&version))) {
                     continue;
                 }
                 let (declared, source) = self.package_license(&id, &version);
-                deps.push(RawDependency {
+                reading.dependencies.push(RawDependency {
                     name: id,
                     version,
                     ecosystem: Ecosystem::NuGet,
@@ -135,8 +155,40 @@ impl EcosystemReader for NuGetReader {
                 });
             }
         }
-        Ok(deps)
+        // Nothing else to show: the one error is the whole result.
+        if !any_read && skipped.is_empty() && reading.failures.len() == 1 {
+            return Err(reading.failures.remove(0));
+        }
+        if !skipped.is_empty() {
+            reading.notes.push(skipped_note(&skipped, project));
+        }
+        Ok(reading)
     }
+}
+
+/// The note for projects skipped because they use no NuGet packages, naming
+/// each one relative to the checked folder.
+fn skipped_note(skipped: &[&PathBuf], root: &Path) -> String {
+    let names: Vec<String> = skipped
+        .iter()
+        .map(|path| {
+            path.strip_prefix(root)
+                .unwrap_or(path)
+                .display()
+                .to_string()
+        })
+        .collect();
+    let (count, verb) = match names.len() {
+        1 => ("1 project uses".to_string(), "was"),
+        n => (format!("{n} projects use"), "were"),
+    };
+    format!(
+        "{count} no NuGet packages and {verb} skipped: {}. These are old-style \
+         projects with no packages.config, no PackageReference and no HintPath into \
+         a packages folder. Files they import aren't checked, except \
+         Directory.Build.props and Directory.Build.targets.",
+        names.join(", ")
+    )
 }
 
 /// Every project file under `dir`. Skips `bin`, `obj`, `node_modules`,
@@ -185,14 +237,19 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 }
 
 /// The `(id, version)` of every package one project depends on, from its
-/// `packages.lock.json`, or else its restore output `project.assets.json`.
-/// The project's own project references are left out. `root` is the folder
-/// being checked: the artifacts folder is looked for up to it, not beyond.
-fn locked_packages(project_file: &Path, root: &Path) -> Result<Vec<(String, String)>, ReadError> {
+/// `packages.lock.json`, its restore output `project.assets.json`, or its
+/// `packages.config`. The project's own project references are left out.
+/// `None` if the project can't use NuGet packages at all (see
+/// `uses_no_packages`). `root` is the folder being checked: the artifacts
+/// folder is looked for up to it, not beyond.
+fn locked_packages(
+    project_file: &Path,
+    root: &Path,
+) -> Result<Option<Vec<(String, String)>>, ReadError> {
     let dir = project_file.parent().unwrap_or(Path::new("."));
     let lock_path = dir.join("packages.lock.json");
     if lock_path.is_file() {
-        return lock_file_packages(&lock_path);
+        return lock_file_packages(&lock_path).map(Some);
     }
     let project_name = project_file
         .file_stem()
@@ -203,14 +260,17 @@ fn locked_packages(project_file: &Path, root: &Path) -> Result<Vec<(String, Stri
         artifacts_assets_file(dir, root, project_name),
     ];
     if let Some(assets_path) = newest_file(candidates.into_iter().flatten()) {
-        return assets_file_packages(&assets_path, project_name);
+        return assets_file_packages(&assets_path, project_name).map(Some);
     }
     // Legacy .NET Framework projects. Checked last, so a project moved to
     // PackageReference is read from its restore output even if an old
     // packages.config was left behind.
     let config_path = dir.join("packages.config");
     if config_path.is_file() {
-        return packages_config_packages(&config_path);
+        return packages_config_packages(&config_path).map(Some);
+    }
+    if uses_no_packages(project_file) {
+        return Ok(None);
     }
     Err(ReadError::MissingLockfile {
         path: lock_path,
@@ -413,6 +473,58 @@ fn packages_config_packages(path: &Path) -> Result<Vec<(String, String)>, ReadEr
         packages.push((id.to_string(), version.to_string()));
     }
     Ok(packages)
+}
+
+/// True if a project without restore output or `packages.config` can't use
+/// NuGet packages, so there is nothing to read. That holds for an old-style
+/// project (no `Sdk`) with no `PackageReference` and no `HintPath` into a
+/// `packages` folder, when no `Directory.Build.props` or
+/// `Directory.Build.targets` in its folder or above mentions
+/// `PackageReference`. SDK-style projects always restore, even with no
+/// packages listed, so they are never skipped. Other imported files aren't
+/// followed. Anything unclear, such as a file that can't be read or parsed,
+/// counts as "may use packages", so the project is reported, not skipped.
+fn uses_no_packages(project_file: &Path) -> bool {
+    let Ok(text) = read_limited(project_file, MAX_PROJECT_FILE_BYTES) else {
+        return false;
+    };
+    let Ok(document) = roxmltree::Document::parse(&text) else {
+        return false;
+    };
+    for node in document.descendants().filter(|node| node.is_element()) {
+        let name = node.tag_name().name();
+        // `<Project Sdk="...">`, `<Import Sdk="...">` or an `<Sdk>` element.
+        let sdk = name.eq_ignore_ascii_case("Sdk")
+            || node
+                .attributes()
+                .any(|attribute| attribute.name().eq_ignore_ascii_case("Sdk"));
+        let package_reference = name.eq_ignore_ascii_case("PackageReference");
+        let hint_into_packages = name.eq_ignore_ascii_case("HintPath")
+            && node.text().is_some_and(|path| {
+                let path = path.to_ascii_lowercase();
+                path.contains("packages\\") || path.contains("packages/")
+            });
+        if sdk || package_reference || hint_into_packages {
+            return false;
+        }
+    }
+    // MSBuild imports the nearest Directory.Build.props/.targets above the
+    // project, and those may import ones further up, so every folder up to
+    // the top of the drive is checked.
+    let start = project_file.parent().unwrap_or(Path::new("."));
+    for dir in start.ancestors() {
+        for name in ["Directory.Build.props", "Directory.Build.targets"] {
+            let path = dir.join(name);
+            if !path.exists() {
+                continue;
+            }
+            match read_limited(&path, MAX_PROJECT_FILE_BYTES) {
+                Ok(text) if !text.to_ascii_lowercase().contains("packagereference") => {}
+                _ => return false,
+            }
+        }
+    }
+    true
 }
 
 /// True if `name` can be used as one folder name: not empty, not `.` or

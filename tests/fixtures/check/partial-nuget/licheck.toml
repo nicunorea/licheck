@@ -1,0 +1,10 @@
+[licenses]
+allow = ["MIT", "Apache-2.0"]
+
+# Fx.Shared is used only by Unrestored, which can't be read, so this
+# exception must not be reported as unused.
+[[exception]]
+ecosystem = "nuget"
+name = "Fx.Shared"
+version = "2.0.0"
+reason = "Checked by hand"
