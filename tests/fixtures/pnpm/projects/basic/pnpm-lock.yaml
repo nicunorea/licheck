@@ -1,0 +1,125 @@
+---
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    configDependencies: {}
+    packageManagerDependencies:
+      pnpm:
+        specifier: 12.29.0
+        version: 12.29.0
+
+packages:
+
+  pnpm@12.29.0:
+    resolution: {integrity: sha512-cG5wbQ==}
+    hasBin: true
+
+snapshots:
+
+  pnpm@12.29.0: {}
+
+---
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      a:
+        specifier: ^1.0.0
+        version: 1.0.0
+      c:
+        specifier: ^1.0.0
+        version: 1.0.0(a@1.0.0)
+
+packages:
+
+  '@esbuild/darwin-arm64@0.28.2':
+    resolution: {integrity: sha512-ZGFyd2lu==}
+    engines: {node: '>=18'}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@esbuild/linux-x64@0.28.2':
+    resolution: {integrity: sha512-bGludXg==}
+    engines: {node: '>=18'}
+    cpu: [x64]
+    os: [linux]
+
+  '@scope/b@2.0.0':
+    resolution: {integrity: sha512-Yg==}
+
+  a@1.0.0:
+    resolution: {integrity: sha512-YQ==}
+
+  c@1.0.0:
+    resolution: {integrity: sha512-Yw==}
+    peerDependencies:
+      a: ^1.0.0
+
+  d@1.0.0:
+    resolution: {integrity: sha512-ZA==}
+
+  e@1.0.0:
+    resolution: {integrity: sha512-ZQ==}
+
+  f@1.0.0:
+    resolution: {integrity: sha512-Zg==}
+
+  git-dep@git+https://git.example.com/git-dep.git#abc123:
+    resolution: {commit: abc123, repo: https://git.example.com/git-dep.git, type: git}
+    version: 1.0.0
+
+  local-dep@file:../local-dep:
+    resolution: {directory: ../local-dep, type: directory}
+    name: local-dep
+    version: 1.0.0
+
+  missing@1.0.0:
+    resolution: {integrity: sha512-bQ==}
+
+  needs-linux@1.0.0:
+    resolution: {integrity: sha512-bg==}
+    os: [linux]
+
+  tar-dep@https://example.com/tar-dep-1.0.0.tgz:
+    resolution: {tarball: https://example.com/tar-dep-1.0.0.tgz}
+    version: 1.0.0
+
+snapshots:
+
+  '@esbuild/darwin-arm64@0.28.2':
+    optional: true
+
+  '@esbuild/linux-x64@0.28.2':
+    optional: true
+
+  '@scope/b@2.0.0': {}
+
+  a@1.0.0: {}
+
+  c@1.0.0(a@1.0.0):
+    dependencies:
+      a: 1.0.0
+
+  d@1.0.0: {}
+
+  e@1.0.0: {}
+
+  f@1.0.0: {}
+
+  git-dep@git+https://git.example.com/git-dep.git#abc123: {}
+
+  local-dep@file:../local-dep: {}
+
+  missing@1.0.0: {}
+
+  needs-linux@1.0.0: {}
+
+  tar-dep@https://example.com/tar-dep-1.0.0.tgz: {}

@@ -10,7 +10,7 @@ no Node or Python runtime.
 ## Status
 
 Early, but usable: the MCP server has one tool, `check_licenses`, that checks
-a Cargo, NuGet or npm project against your team's policy. See
+a Cargo, NuGet, npm or pnpm project against your team's policy. See
 [Use it](#use-it).
 
 A check has these parts. Three **readers** each read a project's exact
@@ -59,8 +59,26 @@ for other platforms (such as `@esbuild/linux-x64` on a Mac) are never
 installed, so their licenses can't be read: they are listed as not installed
 on this platform, with the lockfile's license as an unverified clue, and they
 block a pass unless `[npm] platforms` in the policy rules them out (see
-[Policy file](#policy-file)). Yarn, pnpm and npm 6 lockfiles are reported as
-not supported yet.
+[Policy file](#policy-file)). Yarn and npm 6 lockfiles are reported as not
+supported yet.
+
+**pnpm:** reads `pnpm-lock.yaml` (lockfile format 9.0, written by pnpm 9 to
+12) and the installed packages in `node_modules`, so run `pnpm install
+--frozen-lockfile` first. pnpm packages are npm packages, so they are reported
+as npm, and the npm rules above apply, `[npm] platforms` included. Each
+package's license comes from an installed folder whose `package.json` has the
+locked name and version; links are not followed, so pnpm's opt-in global
+virtual store, which keeps packages outside the project, isn't read. A
+package that declares no platform but is needed only by builds for one other
+platform (such as a WebAssembly build's runtime) is skipped by pnpm along with
+them, so it gets their platform and names the build that needs it.
+Every workspace package in the lockfile is included; a workspace's package
+folder has no lockfile of its own, so check the workspace folder. The
+lockfile's first document, which records pnpm itself, is left out with a
+note. pnpm doesn't record which registry a package came from, so registry
+packages have no source. Older formats (pnpm 8 and earlier) and pnpm 13's
+new format are reported as not supported yet. A folder with both an npm and
+a pnpm lockfile is an error, since one of them is out of date.
 
 **License text:** what a package declares is turned into an SPDX expression
 where that can be done exactly. Letter case is corrected (`mit` becomes
@@ -91,7 +109,7 @@ they can be cleaned up after upgrades. The result comes as a short text
 summary and as structured data. Without a policy file, it lists the licenses
 your dependencies declare, as a starting point for writing one.
 
-Next: pnpm and Yarn lockfiles.
+Next: Yarn lockfiles.
 
 A guiding rule: an unknown or guessed license is never passed silently. When
 licheck can't tell, it says so.
@@ -106,7 +124,7 @@ Download the archive for your platform from the
 | Windows x64 (also runs on Windows on Arm) | `licheck-<version>-windows-x64.zip` |
 | macOS, Apple silicon | `licheck-<version>-macos-arm64.tar.gz` |
 | macOS, Intel | `licheck-<version>-macos-x64.tar.gz` |
-| Linux x64 (glibc 2.34 or later, e.g. Ubuntu 22.04+, Debian 12+, RHEL 9+) | `licheck-<version>-linux-x64.tar.gz` |
+| Linux x64 (glibc 2.35 or later, e.g. Ubuntu 22.04+, Debian 12+) | `licheck-<version>-linux-x64.tar.gz` |
 
 **Check the download** (optional, recommended). `SHA256SUMS` in the release
 lists each archive's checksum:

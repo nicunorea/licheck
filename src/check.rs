@@ -487,7 +487,7 @@ fn download_hint(ecosystem: Ecosystem) -> &'static str {
         }
         Ecosystem::Npm => {
             "Some packages aren't installed in node_modules. Run `npm ci` in the \
-             project, then check again."
+             project (for pnpm, `pnpm install --frozen-lockfile`), then check again."
         }
     }
 }
@@ -497,14 +497,14 @@ fn download_hint(ecosystem: Ecosystem) -> &'static str {
 fn other_platform_hint(has_platforms: bool) -> String {
     if has_platforms {
         format!(
-            "Some packages are for a platform listed in {POLICY_FILE}, but npm installs \
-             only this platform's builds. Run the check on that platform, e.g. in CI, to \
+            "Some packages are for a platform listed in {POLICY_FILE}, but npm and pnpm \
+             install only this platform's builds. Run the check on that platform, e.g. in CI, to \
              read their licenses."
         )
     } else {
         format!(
-            "Some optional packages are builds for other platforms, which npm never \
-             installs here, so their licenses can't be read. If the project runs only on \
+            "Some optional packages are builds for other platforms, which npm and pnpm \
+             never install here, so their licenses can't be read. If the project runs only on \
              some platforms, list them in {POLICY_FILE}, e.g. [npm] platforms = \
              [\"linux-x64\", \"darwin-arm64\"]; packages only for other platforms then \
              don't block a pass."

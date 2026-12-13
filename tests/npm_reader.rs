@@ -211,14 +211,10 @@ fn lockfile_version_1_is_reported_as_unsupported() {
 }
 
 #[test]
-fn yarn_and_pnpm_projects_are_reported_as_unsupported() {
-    for (name, expected) in [("yarn-only", "yarn"), ("pnpm-only", "pnpm")] {
-        match NpmReader::new().read(&project(name)) {
-            Err(ReadError::Unsupported { reason, .. }) => {
-                assert!(reason.contains(expected), "{name}: {reason}")
-            }
-            other => panic!("{name}: expected Unsupported, got {other:?}"),
-        }
+fn yarn_projects_are_reported_as_unsupported() {
+    match NpmReader::new().read(&project("yarn-only")) {
+        Err(ReadError::Unsupported { reason, .. }) => assert!(reason.contains("yarn"), "{reason}"),
+        other => panic!("expected Unsupported, got {other:?}"),
     }
 }
 
@@ -226,7 +222,8 @@ fn yarn_and_pnpm_projects_are_reported_as_unsupported() {
 fn no_lockfile_is_reported_with_a_hint() {
     match NpmReader::new().read(&project("no-lock")) {
         Err(ReadError::MissingLockfile { hint, .. }) => {
-            assert!(hint.contains("npm install"), "{hint}")
+            assert!(hint.contains("npm install"), "{hint}");
+            assert!(hint.contains("pnpm install"), "{hint}");
         }
         other => panic!("expected MissingLockfile, got {other:?}"),
     }
@@ -248,6 +245,7 @@ fn other_platform(
             libc: owned(libc),
         },
         lockfile_license: license.map(str::to_string),
+        needed_by: None,
     }
 }
 

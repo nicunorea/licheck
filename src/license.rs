@@ -34,10 +34,13 @@ pub enum LicenseStatus {
     /// The package is not in the local cache.
     NotInCache,
     /// An optional npm package for other platforms, never installed on this
-    /// one. `lockfile_license` is an unverified clue, never a verdict.
+    /// one. `lockfile_license` is an unverified clue, never a verdict;
+    /// `needed_by` names the package that needs it, if it has no platform
+    /// of its own.
     OtherPlatform {
         requirement: PlatformRequirement,
         lockfile_license: Option<String>,
+        needed_by: Option<String>,
     },
     /// A local path dependency licheck does not read.
     LocalPath,
@@ -90,9 +93,11 @@ pub fn normalize(declared: &DeclaredLicense) -> LicenseStatus {
         DeclaredLicense::OtherPlatform {
             requirement,
             lockfile_license,
+            needed_by,
         } => LicenseStatus::OtherPlatform {
             requirement: requirement.clone(),
             lockfile_license: lockfile_license.clone(),
+            needed_by: needed_by.clone(),
         },
         DeclaredLicense::LocalPath => LicenseStatus::LocalPath,
         DeclaredLicense::Unreadable(reason) => LicenseStatus::Unreadable(reason.clone()),

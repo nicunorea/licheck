@@ -1,5 +1,6 @@
 //! Reader for npm projects: `package-lock.json` (or `npm-shrinkwrap.json`)
-//! plus the installed packages in the project's `node_modules`.
+//! plus the installed packages in the project's `node_modules`. pnpm
+//! projects (`pnpm-lock.yaml`) are read by the `pnpm` module.
 //!
 //! npm's own cache (`~/.npm/_cacache`) holds compressed tarballs, not
 //! readable folders, so the readable copy of each package is the one
@@ -8,7 +9,7 @@
 //! to it could go unnoticed.
 
 use std::collections::BTreeMap;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -18,6 +19,8 @@ use crate::platform::{Platform, PlatformRequirement};
 use crate::readers::{
     EcosystemReader, ReadError, Reading, parse_error, read_json, read_limited, relative_inside,
 };
+
+mod pnpm;
 
 /// An installed `package.json` far larger than this is not a manifest.
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
@@ -61,7 +64,10 @@ impl EcosystemReader for NpmReader {
     }
 
     fn read(&self, project: &Path) -> Result<Reading, ReadError> {
-        let lock_path = lockfile_path(project)?;
+        let lock_path = match lockfile_path(project)? {
+            Lock::Npm(path) => path,
+            Lock::Pnpm(path) => return pnpm::read(project, &path, self.platform.as_ref()),
+        };
         let lockfile: Lockfile = read_json(&lock_path)?;
         match lockfile.lockfile_version {
             2 | 3 => {}
@@ -109,7 +115,23 @@ impl EcosystemReader for NpmReader {
             };
             let mut declared = installed_license(project, &key, &name, &version);
             if declared == DeclaredLicense::NotInCache {
-                declared = self.other_platform(&entry).unwrap_or(declared);
+                let requirement = PlatformRequirement {
+                    os: string_list(entry.os.as_ref()),
+                    cpu: string_list(entry.cpu.as_ref()),
+                    libc: string_list(entry.libc.as_ref()),
+                };
+                let lockfile_license = entry
+                    .license
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                declared = skipped_for_platform(
+                    self.platform.as_ref(),
+                    entry.optional,
+                    requirement,
+                    lockfile_license,
+                )
+                .unwrap_or(declared);
             }
             deps.push(RawDependency {
                 name,
@@ -123,32 +145,28 @@ impl EcosystemReader for NpmReader {
     }
 }
 
-impl NpmReader {
-    /// For a package that isn't installed: `OtherPlatform` if it is
-    /// optional and its `os`, `cpu` and `libc` fields rule out this
-    /// platform, so npm skipped it on purpose. `None` otherwise, so it
-    /// stays "not in cache" and gets the `npm ci` hint.
-    fn other_platform(&self, entry: &LockEntry) -> Option<DeclaredLicense> {
-        let platform = self.platform.as_ref()?;
-        let requirement = PlatformRequirement {
-            os: string_list(entry.os.as_ref()),
-            cpu: string_list(entry.cpu.as_ref()),
-            libc: string_list(entry.libc.as_ref()),
-        };
-        // A required package that doesn't fit the platform makes `npm ci`
-        // fail, so only optional ones are skipped silently.
-        if !entry.optional || requirement.is_empty() || requirement.allows(platform) {
-            return None;
-        }
-        Some(DeclaredLicense::OtherPlatform {
-            requirement,
-            lockfile_license: entry
-                .license
-                .as_ref()
-                .and_then(Value::as_str)
-                .map(str::to_string),
-        })
+/// For a package that isn't installed: `OtherPlatform` if it is optional
+/// and its `os`, `cpu` and `libc` fields rule out `platform`, so npm or
+/// pnpm skipped it on purpose. `None` otherwise, so it stays "not in cache"
+/// and gets the install hint. `lockfile_license` is what the lockfile
+/// records, if anything.
+fn skipped_for_platform(
+    platform: Option<&Platform>,
+    optional: bool,
+    requirement: PlatformRequirement,
+    lockfile_license: Option<String>,
+) -> Option<DeclaredLicense> {
+    let platform = platform?;
+    // A required package that doesn't fit the platform makes the install
+    // fail, so only optional ones are skipped silently.
+    if !optional || requirement.is_empty() || requirement.allows(platform) {
+        return None;
     }
+    Some(DeclaredLicense::OtherPlatform {
+        requirement,
+        lockfile_license,
+        needed_by: None,
+    })
 }
 
 /// An `os`, `cpu` or `libc` field: a list of strings, or one string. Anything
@@ -165,28 +183,57 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
     }
 }
 
-/// `npm-shrinkwrap.json` if present (npm prefers it), else
-/// `package-lock.json`. Other package managers' lockfiles are reported, not
-/// skipped.
-fn lockfile_path(project: &Path) -> Result<std::path::PathBuf, ReadError> {
-    for name in ["npm-shrinkwrap.json", "package-lock.json"] {
-        let path = project.join(name);
-        if path.is_file() {
-            return Ok(path);
+/// Which lockfile a project has.
+enum Lock {
+    Npm(PathBuf),
+    Pnpm(PathBuf),
+}
+
+/// The lockfiles licheck reads, in the order npm prefers its own.
+const LOCKFILES: [&str; 3] = ["npm-shrinkwrap.json", "package-lock.json", "pnpm-lock.yaml"];
+
+/// The project's lockfile: `npm-shrinkwrap.json` if present (npm prefers
+/// it), else `package-lock.json`, else `pnpm-lock.yaml`. Both an npm and a
+/// pnpm lockfile is an error: one is out of date, and licheck can't tell
+/// which. yarn lockfiles are reported, not skipped.
+fn lockfile_path(project: &Path) -> Result<Lock, ReadError> {
+    let npm = LOCKFILES[..2]
+        .iter()
+        .map(|name| project.join(name))
+        .find(|path| path.is_file());
+    let pnpm = Some(project.join("pnpm-lock.yaml")).filter(|path| path.is_file());
+    match (npm, pnpm) {
+        (Some(first), Some(second)) => {
+            return Err(ReadError::SeveralLockfiles { first, second });
         }
+        (Some(path), None) => return Ok(Lock::Npm(path)),
+        (None, Some(path)) => return Ok(Lock::Pnpm(path)),
+        (None, None) => {}
     }
-    for (name, reason) in [
-        ("yarn.lock", "yarn projects are not supported yet"),
-        ("pnpm-lock.yaml", "pnpm projects are not supported yet"),
-    ] {
-        let path = project.join(name);
-        if path.is_file() {
-            return Err(ReadError::Unsupported { path, reason });
+    let yarn = project.join("yarn.lock");
+    if yarn.is_file() {
+        return Err(ReadError::Unsupported {
+            path: yarn,
+            reason: "yarn projects are not supported yet",
+        });
+    }
+    // A workspace package has no lockfile of its own: the workspace's is in
+    // a folder above it.
+    for folder in project.ancestors().skip(1) {
+        if let Some(lockfile) = LOCKFILES
+            .iter()
+            .map(|name| folder.join(name))
+            .find(|path| path.is_file())
+        {
+            return Err(ReadError::LockfileAbove {
+                path: project.to_path_buf(),
+                lockfile,
+            });
         }
     }
     Err(ReadError::MissingLockfile {
         path: project.join("package-lock.json"),
-        hint: "run `npm install` to create it",
+        hint: "run `npm install` (or `pnpm install`) to create it",
     })
 }
 

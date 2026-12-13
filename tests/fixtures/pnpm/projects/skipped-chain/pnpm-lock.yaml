@@ -1,0 +1,150 @@
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      installed:
+        specifier: ^1.0.0
+        version: 1.0.0
+    optionalDependencies:
+      direct:
+        specifier: ^1.0.0
+        version: 1.0.0
+      linux-build:
+        specifier: ^1.0.0
+        version: 1.0.0
+      twin-a:
+        specifier: ^1.0.0
+        version: 1.0.0
+      twin-b:
+        specifier: ^1.0.0
+        version: 1.0.0
+      wasm-build:
+        specifier: ^1.0.0
+        version: 1.0.0
+
+packages:
+
+  core@1.0.0:
+    resolution: {integrity: sha512-Y29yZQ==}
+
+  direct@1.0.0:
+    resolution: {integrity: sha512-ZGlyZWN0}
+
+  helper@1.0.0:
+    resolution: {integrity: sha512-aGVscGVy}
+
+  installed@1.0.0:
+    resolution: {integrity: sha512-aW5zdA==}
+
+  linux-build@1.0.0:
+    resolution: {integrity: sha512-bGludXg=}
+    cpu: [x64]
+    os: [linux]
+
+  lonely@1.0.0:
+    resolution: {integrity: sha512-bG9uZWx5}
+
+  loop-a@1.0.0:
+    resolution: {integrity: sha512-bG9vcGE=}
+
+  loop-b@1.0.0:
+    resolution: {integrity: sha512-bG9vcGI=}
+
+  needed-by-installed@1.0.0:
+    resolution: {integrity: sha512-bmJp}
+
+  real-rt@1.0.0:
+    resolution: {integrity: sha512-cmVhbA==}
+
+  required-rt@1.0.0:
+    resolution: {integrity: sha512-cmVxdQ==}
+
+  runtime@1.0.0:
+    resolution: {integrity: sha512-cnVudGltZQ==}
+
+  shared@1.0.0:
+    resolution: {integrity: sha512-c2hhcmVk}
+
+  twin-a@1.0.0:
+    resolution: {integrity: sha512-dHdpbmE=}
+    cpu: [wasm32]
+
+  twin-b@1.0.0:
+    resolution: {integrity: sha512-dHdpbmI=}
+    cpu: [wasm32]
+
+  wasm-build@1.0.0:
+    resolution: {integrity: sha512-d2FzbQ==}
+    cpu: [wasm32]
+
+snapshots:
+
+  core@1.0.0:
+    optional: true
+
+  direct@1.0.0:
+    optional: true
+
+  helper@1.0.0:
+    optional: true
+
+  installed@1.0.0:
+    optionalDependencies:
+      needed-by-installed: 1.0.0
+
+  linux-build@1.0.0:
+    dependencies:
+      shared: 1.0.0
+    optional: true
+
+  lonely@1.0.0:
+    optional: true
+
+  loop-a@1.0.0:
+    dependencies:
+      loop-b: 1.0.0
+    optional: true
+
+  loop-b@1.0.0:
+    dependencies:
+      loop-a: 1.0.0
+    optional: true
+
+  needed-by-installed@1.0.0:
+    optional: true
+
+  real-rt@1.0.0:
+    optional: true
+
+  required-rt@1.0.0: {}
+
+  runtime@1.0.0(core@1.0.0):
+    dependencies:
+      core: 1.0.0
+    optional: true
+
+  shared@1.0.0:
+    optional: true
+
+  twin-a@1.0.0:
+    dependencies:
+      helper: 1.0.0
+    optional: true
+
+  twin-b@1.0.0:
+    dependencies:
+      helper: 1.0.0
+    optional: true
+
+  wasm-build@1.0.0:
+    dependencies:
+      aliased: real-rt@1.0.0
+      direct: 1.0.0
+      loop-a: 1.0.0
+      needed-by-installed: 1.0.0
+      required-rt: 1.0.0
+      runtime: 1.0.0(core@1.0.0)
+      shared: 1.0.0
+    optional: true

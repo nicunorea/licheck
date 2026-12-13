@@ -93,7 +93,7 @@ impl Licheck {
         description = "Checks the licenses of a project's dependencies against the \
                        project's licheck.toml policy, offline: it reads the lockfiles \
                        and the local package caches, and never uses the network. \
-                       Supports Cargo, NuGet and npm. Give an absolute folder path. The \
+                       Supports Cargo, NuGet, npm and pnpm. Give an absolute folder path. The \
                        result is license information, not legal advice.",
         output_schema = report_schema(),
         annotations(

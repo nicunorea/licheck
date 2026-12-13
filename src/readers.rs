@@ -77,6 +77,24 @@ pub enum ReadError {
     /// The project uses a format licheck does not read yet.
     #[error("{} is not supported: {reason}", .path.display())]
     Unsupported { path: PathBuf, reason: &'static str },
+    /// More than one package manager's lockfile, so which one is current
+    /// is unknown.
+    #[error(
+        "found both {} and {}; one of them is out of date, and licheck can't tell \
+         which, so remove that one",
+        .first.display(),
+        .second.display()
+    )]
+    SeveralLockfiles { first: PathBuf, second: PathBuf },
+    /// No lockfile in the project, but one in a folder above it, as in a
+    /// workspace package.
+    #[error(
+        "no lockfile in {}, but there is {}; if this folder is part of that \
+         workspace, check the workspace folder instead",
+        .path.display(),
+        .lockfile.display()
+    )]
+    LockfileAbove { path: PathBuf, lockfile: PathBuf },
     /// The folder looked like a project, but no project files were found in it.
     #[error("no project files found under {}", .path.display())]
     NoProjects { path: PathBuf },

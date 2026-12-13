@@ -16,7 +16,7 @@ use spdx::expression::{ExprNode, Expression, Operator};
 
 use crate::license::{LicenseStatus, PARSE_MODE, find_id};
 use crate::model::Ecosystem;
-use crate::platform::Platform;
+use crate::platform::{Platform, PlatformRequirement};
 
 /// The policy file's name, looked for in the project folder.
 pub const POLICY_FILE: &str = "licheck.toml";
@@ -222,7 +222,11 @@ impl Policy {
         }
         match status {
             LicenseStatus::Spdx { expression, .. } => self.judge_expression(expression),
-            LicenseStatus::OtherPlatform { requirement, .. } => {
+            LicenseStatus::OtherPlatform {
+                requirement,
+                needed_by,
+                ..
+            } => {
                 let reason = non_spdx_reason(status).unwrap_or_default();
                 let Some(platforms) = &self.npm_platforms else {
                     return review(reason);
@@ -235,7 +239,8 @@ impl Policy {
                 if used_on.is_empty() {
                     Verdict::NotUsed {
                         reason: format!(
-                            "for {requirement}, which isn't one of the platforms in {POLICY_FILE}"
+                            "{}, which isn't one of the platforms in {POLICY_FILE}",
+                            platform_text(requirement, needed_by.as_deref())
                         ),
                     }
                 } else {
@@ -377,16 +382,29 @@ pub(crate) fn non_spdx_reason(status: &LicenseStatus) -> Option<String> {
         LicenseStatus::OtherPlatform {
             requirement,
             lockfile_license,
+            needed_by,
         } => {
             let clue = match lockfile_license {
                 Some(license) => format!(" (the lockfile says {license}, not verified)"),
                 None => String::new(),
             };
-            format!("for {requirement}; npm doesn't install it on this platform{clue}")
+            format!(
+                "{}; npm and pnpm don't install it on this platform{clue}",
+                platform_text(requirement, needed_by.as_deref())
+            )
         }
         LicenseStatus::LocalPath => "local path dependency, not checked".to_string(),
         LicenseStatus::Unreadable(reason) => format!("license metadata unreadable: {reason}"),
     })
+}
+
+/// "for linux-x64", or "for wasm32, needed only by x" when the package has
+/// no platform of its own.
+fn platform_text(requirement: &PlatformRequirement, needed_by: Option<&str>) -> String {
+    match needed_by {
+        Some(package) => format!("for {requirement}, needed only by {package}"),
+        None => format!("for {requirement}"),
+    }
 }
 
 /// Internal split between TOML errors and checks that failed.
@@ -810,6 +828,32 @@ reason = "Commercial license, contract 42"
                 libc: vec![],
             },
             lockfile_license: Some("MIT".to_string()),
+            needed_by: None,
+        }
+    }
+
+    #[test]
+    fn a_package_needed_only_by_another_platform_build_says_so() {
+        let package = DeclaredLicense::OtherPlatform {
+            requirement: crate::platform::PlatformRequirement {
+                os: vec![],
+                cpu: vec!["wasm32".to_string()],
+                libc: vec![],
+            },
+            lockfile_license: None,
+            needed_by: Some("wasm-build 1.0.0".to_string()),
+        };
+        let reason = review_reason(judge_npm("", &package));
+        assert!(
+            reason.starts_with("for cpu wasm32, needed only by wasm-build 1.0.0;"),
+            "{reason}"
+        );
+        match judge_npm("[npm]\nplatforms = [\"darwin-arm64\"]", &package) {
+            Verdict::NotUsed { reason } => assert!(
+                reason.starts_with("for cpu wasm32, needed only by wasm-build 1.0.0, which isn't"),
+                "{reason}"
+            ),
+            other => panic!("expected NotUsed, got {other:?}"),
         }
     }
 
@@ -843,7 +887,7 @@ reason = "Commercial license, contract 42"
         // No setting: review, with the clue.
         let reason = review_reason(judge_npm("", &package));
         assert!(
-            reason.contains("doesn't install it on this platform"),
+            reason.contains("npm and pnpm don't install it on this platform"),
             "{reason}"
         );
     }

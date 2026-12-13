@@ -105,6 +105,7 @@ fn status_text(status: &LicenseStatus) -> String {
         LicenseStatus::OtherPlatform {
             requirement,
             lockfile_license,
+            ..
         } => format!(
             "for {requirement}, not installed here (lockfile says {})",
             lockfile_license.as_deref().unwrap_or("nothing")

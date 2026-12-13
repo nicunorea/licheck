@@ -6,6 +6,26 @@ What changed in each licheck release. The format follows
 change the `licheck.toml` format or the report's structured output, and the
 notes will say how.
 
+## [Unreleased]
+
+### Added
+
+- **pnpm:** reads `pnpm-lock.yaml` (lockfile format 9.0, from pnpm 9 to 12)
+  and the installed packages in `node_modules`, in pnpm's own layout or the
+  hoisted one. Packages are reported as npm packages, so npm exceptions and
+  `[npm] platforms` apply. A package needed only by builds for one other
+  platform (such as a WebAssembly build's runtime) gets their platform. pnpm
+  8 and older lockfiles, and pnpm 13's new format, are reported as not
+  supported yet.
+- A folder with both an npm and a pnpm lockfile is an error, and a workspace
+  package without its own lockfile points to the workspace's.
+
+### Changed
+
+- licheck now depends on `serde-saphyr` to read YAML. Its dependency
+  `encoding_rs` adds BSD-3-Clause (for WHATWG-derived data) to licheck's
+  own dependency licenses.
+
 ## [0.1.0] - 2026-12-13
 
 The first release: an MCP server with one tool, `check_licenses`, that checks

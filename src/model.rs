@@ -31,13 +31,16 @@ pub enum DeclaredLicense {
     Missing,
     /// The package is in the lockfile but not downloaded to the local cache.
     NotInCache,
-    /// An optional npm package built for other platforms, which npm never
-    /// installs on this one, so its license can't be read here.
+    /// An optional npm package built for other platforms, which npm and
+    /// pnpm never install on this one, so its license can't be read here.
     /// `lockfile_license` is what the lockfile records, shown as a clue
-    /// only: it is never used for a verdict.
+    /// only: it is never used for a verdict. `needed_by` is set when the
+    /// package declares no platform itself but is needed only by a package
+    /// for `requirement`, e.g. a WebAssembly build's runtime.
     OtherPlatform {
         requirement: PlatformRequirement,
         lockfile_license: Option<String>,
+        needed_by: Option<String>,
     },
     /// A path dependency outside the workspace. licheck does not read these
     /// yet, so its license is unknown.

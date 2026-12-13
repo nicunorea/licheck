@@ -6,3 +6,14 @@
 
 [licenses]
 allow = ["MIT", "Apache-2.0", "Unicode-3.0"]
+
+# encoding_rs (pulled in by serde-saphyr, the YAML parser for pnpm
+# lockfiles) is "(Apache-2.0 OR MIT) AND BSD-3-Clause": its COPYRIGHT file
+# puts the data derived from the WHATWG Encoding Standard under BSD-3-Clause.
+# Pinned to one version from crates.io, so each update is looked at again.
+[[exception]]
+ecosystem = "cargo"
+name = "encoding_rs"
+version = "0.8.44"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+reason = "BSD-3-Clause covers only WHATWG-derived data; reviewed 2026-12-13"
