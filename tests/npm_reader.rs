@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use licheck::model::{DeclaredLicense, Ecosystem, RawDependency};
+use licheck::platform::{Platform, PlatformRequirement};
 use licheck::readers::npm::NpmReader;
 use licheck::readers::{EcosystemReader, ReadError};
 
@@ -13,8 +14,20 @@ fn project(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// A reader for projects installed on `platform`, e.g. "darwin-arm64", or
+/// on an unknown platform for `None`.
+fn reader_on(platform: Option<&str>) -> NpmReader {
+    NpmReader::for_platform(platform.map(|text| Platform::parse(text).expect("valid platform")))
+}
+
+/// Reads a fixture project as installed on darwin-arm64, so results don't
+/// depend on the machine running the tests.
 fn read_project(name: &str) -> Vec<RawDependency> {
-    NpmReader::new()
+    read_on(name, Some("darwin-arm64"))
+}
+
+fn read_on(name: &str, platform: Option<&str>) -> Vec<RawDependency> {
+    reader_on(platform)
         .read(&project(name))
         .expect("fixture project should be readable")
         .dependencies
@@ -148,7 +161,7 @@ fn an_alias_is_reported_under_the_real_package_name() {
 
 #[test]
 fn a_package_that_isnt_installed_is_not_in_cache() {
-    // An optional package for another platform: npm never installed it.
+    // A required package that isn't installed: `npm ci` wasn't run.
     let deps = read_project("basic");
     assert_eq!(
         declared(&deps, "fx-not-installed"),
@@ -216,5 +229,92 @@ fn no_lockfile_is_reported_with_a_hint() {
             assert!(hint.contains("npm install"), "{hint}")
         }
         other => panic!("expected MissingLockfile, got {other:?}"),
+    }
+}
+
+// --- packages for other platforms -------------------------------------------
+
+fn other_platform(
+    os: &[&str],
+    cpu: &[&str],
+    libc: &[&str],
+    license: Option<&str>,
+) -> DeclaredLicense {
+    let owned = |list: &[&str]| list.iter().map(|s| s.to_string()).collect();
+    DeclaredLicense::OtherPlatform {
+        requirement: PlatformRequirement {
+            os: owned(os),
+            cpu: owned(cpu),
+            libc: owned(libc),
+        },
+        lockfile_license: license.map(str::to_string),
+    }
+}
+
+#[test]
+fn optional_packages_for_other_platforms_are_told_apart_from_missing_ones() {
+    let deps = read_project("platforms");
+    assert_eq!(
+        declared(&deps, "fx-linux-x64"),
+        other_platform(&["linux"], &["x64"], &["glibc"], Some("MIT"))
+    );
+    assert_eq!(
+        declared(&deps, "fx-linux-x64-musl"),
+        other_platform(&["linux"], &["x64"], &["musl"], Some("MIT"))
+    );
+    // A single string instead of a list, as package.json allows.
+    assert_eq!(
+        declared(&deps, "fx-win32-string"),
+        other_platform(&["win32"], &["x64"], &[], Some("Apache-2.0"))
+    );
+    // No license in the lockfile: no clue, still the same status.
+    assert_eq!(
+        declared(&deps, "fx-no-clue"),
+        other_platform(&["win32"], &["arm64"], &[], None)
+    );
+    // The build for this platform is read as usual.
+    assert_eq!(
+        declared(&deps, "fx-darwin-arm64-installed"),
+        DeclaredLicense::Expression("MIT".to_string())
+    );
+}
+
+#[test]
+fn packages_this_platform_should_have_stay_not_in_cache() {
+    let deps = read_project("platforms");
+    for name in [
+        // For this platform, so it should be installed.
+        "fx-darwin-arm64-missing",
+        // "!win32" allows darwin.
+        "fx-not-windows",
+        // Not optional: npm ci would fail rather than skip it.
+        "fx-required-linux",
+        // An os field licheck can't read is treated as not given.
+        "fx-bad-os-field",
+    ] {
+        assert_eq!(declared(&deps, name), DeclaredLicense::NotInCache, "{name}");
+    }
+}
+
+#[test]
+fn the_c_library_decides_on_linux() {
+    let deps = read_on("platforms", Some("linux-x64-glibc"));
+    // The glibc build should be here, so it's missing; the musl one isn't for this machine.
+    assert_eq!(declared(&deps, "fx-linux-x64"), DeclaredLicense::NotInCache);
+    assert!(matches!(
+        declared(&deps, "fx-linux-x64-musl"),
+        DeclaredLicense::OtherPlatform { .. }
+    ));
+    assert!(matches!(
+        declared(&deps, "fx-darwin-arm64-missing"),
+        DeclaredLicense::OtherPlatform { .. }
+    ));
+}
+
+#[test]
+fn on_an_unknown_platform_nothing_is_for_another_platform() {
+    let deps = read_on("platforms", None);
+    for name in ["fx-linux-x64", "fx-win32-string", "fx-darwin-arm64-missing"] {
+        assert_eq!(declared(&deps, name), DeclaredLicense::NotInCache, "{name}");
     }
 }

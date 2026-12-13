@@ -16,6 +16,7 @@ use spdx::expression::{ExprNode, Expression, Operator};
 
 use crate::license::{LicenseStatus, PARSE_MODE, find_id};
 use crate::model::Ecosystem;
+use crate::platform::Platform;
 
 /// The policy file's name, looked for in the project folder.
 pub const POLICY_FILE: &str = "licheck.toml";
@@ -30,6 +31,10 @@ pub enum Verdict {
     Denied { reason: String },
     /// Not provably allowed: a human has to look.
     Review { reason: String },
+    /// An npm package only for platforms the policy doesn't list, so not
+    /// used where the project runs. Not a pass: its license is unknown, and
+    /// the report says so.
+    NotUsed { reason: String },
 }
 
 /// Why a policy file could not be used.
@@ -53,6 +58,9 @@ pub struct Policy {
     allow: Vec<String>,
     deny: Vec<String>,
     exceptions: Vec<PackageException>,
+    /// The platforms the project's npm packages run on, if the policy lists
+    /// them.
+    npm_platforms: Option<Vec<Platform>>,
 }
 
 /// One package a human has reviewed and accepted, pinned to its version.
@@ -87,6 +95,17 @@ struct PolicyFile {
     licenses: LicenseLists,
     #[serde(default, rename = "exception")]
     exceptions: Vec<PackageException>,
+    #[serde(default)]
+    npm: NpmSettings,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NpmSettings {
+    /// Where the project runs, in Node's names, e.g. "linux-x64". npm
+    /// packages built only for other platforms are then reported as not
+    /// used instead of blocking a pass.
+    platforms: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -154,10 +173,30 @@ impl Policy {
                 )));
             }
         }
+        let npm_platforms = match file.npm.platforms {
+            None => None,
+            // An empty list would mark every platform package as not used.
+            Some(list) if list.is_empty() => {
+                return Err(ParseFailure::Invalid(
+                    "[npm] platforms is empty; list at least one platform, or leave it out"
+                        .to_string(),
+                ));
+            }
+            Some(list) => Some(
+                list.iter()
+                    .map(|text| {
+                        Platform::parse(text).map_err(|message| {
+                            ParseFailure::Invalid(format!("[npm] platforms: {message}"))
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+        };
         Ok(Policy {
             allow: file.licenses.allow,
             deny: file.licenses.deny,
             exceptions: file.exceptions,
+            npm_platforms,
         })
     }
 
@@ -183,8 +222,36 @@ impl Policy {
         }
         match status {
             LicenseStatus::Spdx { expression, .. } => self.judge_expression(expression),
+            LicenseStatus::OtherPlatform { requirement, .. } => {
+                let reason = non_spdx_reason(status).unwrap_or_default();
+                let Some(platforms) = &self.npm_platforms else {
+                    return review(reason);
+                };
+                let used_on: Vec<String> = platforms
+                    .iter()
+                    .filter(|platform| requirement.allows(platform))
+                    .map(Platform::to_string)
+                    .collect();
+                if used_on.is_empty() {
+                    Verdict::NotUsed {
+                        reason: format!(
+                            "for {requirement}, which isn't one of the platforms in {POLICY_FILE}"
+                        ),
+                    }
+                } else {
+                    review(format!(
+                        "{reason}; {POLICY_FILE} lists {}, so check on that platform",
+                        used_on.join(", ")
+                    ))
+                }
+            }
             other => review(non_spdx_reason(other).unwrap_or_default()),
         }
+    }
+
+    /// The platforms in `[npm] platforms`, if the policy lists them.
+    pub fn npm_platforms(&self) -> Option<&[Platform]> {
+        self.npm_platforms.as_deref()
     }
 
     /// The package exceptions that match none of `packages`, e.g. because
@@ -307,6 +374,16 @@ pub(crate) fn non_spdx_reason(status: &LicenseStatus) -> Option<String> {
         LicenseStatus::UrlOnly(url) => format!("see {url}"),
         LicenseStatus::Missing => "no license information".to_string(),
         LicenseStatus::NotInCache => "not in the local cache".to_string(),
+        LicenseStatus::OtherPlatform {
+            requirement,
+            lockfile_license,
+        } => {
+            let clue = match lockfile_license {
+                Some(license) => format!(" (the lockfile says {license}, not verified)"),
+                None => String::new(),
+            };
+            format!("for {requirement}; npm doesn't install it on this platform{clue}")
+        }
         LicenseStatus::LocalPath => "local path dependency, not checked".to_string(),
         LicenseStatus::Unreadable(reason) => format!("license metadata unreadable: {reason}"),
     })
@@ -381,7 +458,8 @@ fn written_term(expression: &str, span: &std::ops::Range<u32>) -> String {
 fn combine(operator: Operator, left: Verdict, right: Verdict) -> Verdict {
     let rank = |verdict: &Verdict| match verdict {
         Verdict::Pass { .. } => 0,
-        Verdict::Review { .. } => 1,
+        // Never the verdict for a license term; ranked as safely as review.
+        Verdict::Review { .. } | Verdict::NotUsed { .. } => 1,
         Verdict::Denied { .. } => 2,
     };
     let (best, worst) = if rank(&left) <= rank(&right) {
@@ -540,6 +618,7 @@ reason = "Commercial license, contract 42"
             DeclaredLicense::NotInCache,
             DeclaredLicense::LocalPath,
             DeclaredLicense::Unreadable("broken".to_string()),
+            linux_x64_package(),
         ] {
             let verdict = policy.judge(
                 Ecosystem::Cargo,
@@ -720,5 +799,72 @@ reason = "Commercial license, contract 42"
             policy.judge(Ecosystem::Cargo, "pkg", "1.0.0", None, &status),
             Verdict::Review { .. }
         ));
+    }
+
+    /// An optional npm package for linux-x64 that isn't installed here.
+    fn linux_x64_package() -> DeclaredLicense {
+        DeclaredLicense::OtherPlatform {
+            requirement: crate::platform::PlatformRequirement {
+                os: vec!["linux".to_string()],
+                cpu: vec!["x64".to_string()],
+                libc: vec![],
+            },
+            lockfile_license: Some("MIT".to_string()),
+        }
+    }
+
+    fn judge_npm(policy_text: &str, declared: &DeclaredLicense) -> Verdict {
+        let policy =
+            Policy::parse(policy_text).unwrap_or_else(|_| panic!("test policy should parse"));
+        policy.judge(Ecosystem::Npm, "fx", "1.0.0", None, &normalize(declared))
+    }
+
+    #[test]
+    fn other_platform_packages_are_judged_by_the_listed_platforms() {
+        let package = linux_x64_package();
+        // Not listed: not used where the project runs.
+        let verdict = judge_npm("[npm]\nplatforms = [\"darwin-arm64\"]", &package);
+        match verdict {
+            Verdict::NotUsed { reason } => {
+                assert!(reason.contains("for linux-x64"), "{reason}");
+            }
+            other => panic!("expected NotUsed, got {other:?}"),
+        }
+        // Listed: it runs there, so a human has to look.
+        let reason = review_reason(judge_npm(
+            "[npm]\nplatforms = [\"darwin-arm64\", \"linux-x64-glibc\"]",
+            &package,
+        ));
+        assert!(reason.contains("lists linux-x64-glibc"), "{reason}");
+        assert!(
+            reason.contains("the lockfile says MIT, not verified"),
+            "{reason}"
+        );
+        // No setting: review, with the clue.
+        let reason = review_reason(judge_npm("", &package));
+        assert!(
+            reason.contains("doesn't install it on this platform"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn an_exception_still_wins_for_a_package_for_another_platform() {
+        let text = "[npm]\nplatforms = [\"linux-x64\"]\n\n[[exception]]\necosystem = \"npm\"\nname = \"fx\"\nversion = \"1.0.0\"\nreason = \"Checked in CI\"";
+        assert_eq!(
+            judge_npm(text, &linux_x64_package()),
+            Verdict::Pass {
+                exception: Some("Checked in CI".to_string())
+            }
+        );
+    }
+
+    #[test]
+    fn npm_platforms_must_be_node_names() {
+        let error = invalid("[npm]\nplatforms = [\"macos-arm64\"]");
+        assert!(error.contains("\"darwin\""), "{error}");
+        assert!(invalid("[npm]\nplatforms = []").contains("empty"));
+        assert!(invalid("[npm]\nplatforms = [\"linux\"]").contains("os-cpu"));
+        assert!(toml_error("[npm]\nplatform = [\"linux-x64\"]").contains("platform"));
     }
 }

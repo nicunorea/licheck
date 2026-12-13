@@ -1,0 +1,5 @@
+[licenses]
+allow = ["MIT"]
+
+[npm]
+platforms = ["darwin-arm64"]

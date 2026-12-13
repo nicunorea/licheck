@@ -79,6 +79,9 @@ fn declared_text(declared: &DeclaredLicense) -> String {
         DeclaredLicense::Url(url) => format!("url {url}"),
         DeclaredLicense::Missing => "nothing".to_string(),
         DeclaredLicense::NotInCache => "? (not in cache)".to_string(),
+        DeclaredLicense::OtherPlatform { requirement, .. } => {
+            format!("? (for {requirement}, not installed here)")
+        }
         DeclaredLicense::LocalPath => "? (local path)".to_string(),
         DeclaredLicense::Unreadable(_) => "? (unreadable)".to_string(),
     }
@@ -99,6 +102,13 @@ fn status_text(status: &LicenseStatus) -> String {
         LicenseStatus::UrlOnly(_) => "license URL only".to_string(),
         LicenseStatus::Missing => "missing".to_string(),
         LicenseStatus::NotInCache => "not in cache".to_string(),
+        LicenseStatus::OtherPlatform {
+            requirement,
+            lockfile_license,
+        } => format!(
+            "for {requirement}, not installed here (lockfile says {})",
+            lockfile_license.as_deref().unwrap_or("nothing")
+        ),
         LicenseStatus::LocalPath => "local path, not checked".to_string(),
         LicenseStatus::Unreadable(reason) => format!("unreadable: {reason}"),
     }

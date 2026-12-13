@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use crate::platform::PlatformRequirement;
+
 /// A package ecosystem licheck can read. Ordered Cargo, NuGet, npm, for
 /// sorting reports; written as "cargo" / "nuget" / "npm" in structured
 /// output and policy files.
@@ -29,6 +31,14 @@ pub enum DeclaredLicense {
     Missing,
     /// The package is in the lockfile but not downloaded to the local cache.
     NotInCache,
+    /// An optional npm package built for other platforms, which npm never
+    /// installs on this one, so its license can't be read here.
+    /// `lockfile_license` is what the lockfile records, shown as a clue
+    /// only: it is never used for a verdict.
+    OtherPlatform {
+        requirement: PlatformRequirement,
+        lockfile_license: Option<String>,
+    },
     /// A path dependency outside the workspace. licheck does not read these
     /// yet, so its license is unknown.
     LocalPath,

@@ -47,9 +47,13 @@ folder shows as not in cache.
 `npm ci` first. Each installed `package.json` must match the version the
 lockfile locks. The lockfile's own copy of the license is not used, since
 lockfiles are rarely reviewed. `"UNLICENSED"` is npm's word for proprietary
-and goes to review; it is never read as the Unlicense. Optional packages for
-other platforms are never installed, so they show as not in cache. Yarn, pnpm
-and npm 6 lockfiles are reported as not supported yet.
+and goes to review; it is never read as the Unlicense. Optional packages built
+for other platforms (such as `@esbuild/linux-x64` on a Mac) are never
+installed, so their licenses can't be read: they are listed as not installed
+on this platform, with the lockfile's license as an unverified clue, and they
+block a pass unless `[npm] platforms` in the policy rules them out (see
+[Policy file](#policy-file)). Yarn, pnpm and npm 6 lockfiles are reported as
+not supported yet.
 
 **License text:** what a package declares is turned into an SPDX expression
 where that can be done exactly. Letter case is corrected (`mit` becomes
@@ -154,6 +158,9 @@ a new one to see the current one.
     source = "sparse+https://crates.acme.example/index/"
     reason = "Our own internal crate"
 
+    [npm]
+    platforms = ["darwin-arm64", "linux-x64"]   # where the project runs
+
 - Licenses are SPDX ids in their official spelling. A misspelled or unknown
   id is an error, not a silent mismatch.
 - `OR` passes if any choice is allowed; `AND` needs every part allowed.
@@ -163,6 +170,13 @@ a new one to see the current one.
   shows it. Pin your private packages: otherwise a same-named package from a
   public registry would pass on their exception. The report names a
   package's source whenever it isn't crates.io, nuget.org or npmjs.org.
+- `[npm] platforms` lists where the project runs, in Node's names: `os-cpu`
+  or `os-cpu-libc`, such as `win32-x64` or `linux-x64-musl`. npm packages
+  built only for other platforms are then listed as not used on your
+  platforms and don't block a pass. A package for a listed platform that
+  isn't installed on this machine still needs checking: run the check on
+  that platform too, for example in CI. Without the setting, every package
+  for another platform blocks a pass.
 
 `check_licenses` reads `licheck.toml` from the folder you check. An invalid
 file is reported as an error, never ignored.

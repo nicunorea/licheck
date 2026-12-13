@@ -12,6 +12,7 @@ use spdx::expression::Expression;
 use spdx::identifiers::{EXCEPTIONS, LICENSES};
 
 use crate::model::DeclaredLicense;
+use crate::platform::PlatformRequirement;
 
 /// A package's license after normalizing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +33,12 @@ pub enum LicenseStatus {
     Missing,
     /// The package is not in the local cache.
     NotInCache,
+    /// An optional npm package for other platforms, never installed on this
+    /// one. `lockfile_license` is an unverified clue, never a verdict.
+    OtherPlatform {
+        requirement: PlatformRequirement,
+        lockfile_license: Option<String>,
+    },
     /// A local path dependency licheck does not read.
     LocalPath,
     /// The package's metadata could not be read. Holds the reason.
@@ -80,6 +87,13 @@ pub fn normalize(declared: &DeclaredLicense) -> LicenseStatus {
         DeclaredLicense::Url(url) => url_status(url),
         DeclaredLicense::Missing => LicenseStatus::Missing,
         DeclaredLicense::NotInCache => LicenseStatus::NotInCache,
+        DeclaredLicense::OtherPlatform {
+            requirement,
+            lockfile_license,
+        } => LicenseStatus::OtherPlatform {
+            requirement: requirement.clone(),
+            lockfile_license: lockfile_license.clone(),
+        },
         DeclaredLicense::LocalPath => LicenseStatus::LocalPath,
         DeclaredLicense::Unreadable(reason) => LicenseStatus::Unreadable(reason.clone()),
     }

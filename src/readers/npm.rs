@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::model::{DeclaredLicense, Ecosystem, RawDependency};
+use crate::platform::{Platform, PlatformRequirement};
 use crate::readers::{
     EcosystemReader, ReadError, Reading, parse_error, read_json, read_limited, relative_inside,
 };
@@ -23,12 +24,30 @@ const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 /// Reads npm projects. Unlike the Cargo and NuGet readers it needs no cache
 /// folder: installed packages live inside the project, in `node_modules`.
-#[derive(Debug, Default)]
-pub struct NpmReader;
+#[derive(Debug)]
+pub struct NpmReader {
+    /// The platform `node_modules` was installed for, to tell packages for
+    /// other platforms from missing ones. `None` if unknown: then no package
+    /// is taken to be for another platform.
+    platform: Option<Platform>,
+}
+
+impl Default for NpmReader {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl NpmReader {
+    /// A reader for projects installed on this machine.
     pub fn new() -> Self {
-        Self
+        Self::for_platform(Platform::current())
+    }
+
+    /// A reader for projects installed on `platform`. Tests use this, so
+    /// their results don't depend on the machine they run on.
+    pub fn for_platform(platform: Option<Platform>) -> Self {
+        Self { platform }
     }
 }
 
@@ -88,7 +107,10 @@ impl EcosystemReader for NpmReader {
                 });
                 continue;
             };
-            let declared = installed_license(project, &key, &name, &version);
+            let mut declared = installed_license(project, &key, &name, &version);
+            if declared == DeclaredLicense::NotInCache {
+                declared = self.other_platform(&entry).unwrap_or(declared);
+            }
             deps.push(RawDependency {
                 name,
                 version,
@@ -98,6 +120,48 @@ impl EcosystemReader for NpmReader {
             });
         }
         Ok(deps.into())
+    }
+}
+
+impl NpmReader {
+    /// For a package that isn't installed: `OtherPlatform` if it is
+    /// optional and its `os`, `cpu` and `libc` fields rule out this
+    /// platform, so npm skipped it on purpose. `None` otherwise, so it
+    /// stays "not in cache" and gets the `npm ci` hint.
+    fn other_platform(&self, entry: &LockEntry) -> Option<DeclaredLicense> {
+        let platform = self.platform.as_ref()?;
+        let requirement = PlatformRequirement {
+            os: string_list(entry.os.as_ref()),
+            cpu: string_list(entry.cpu.as_ref()),
+            libc: string_list(entry.libc.as_ref()),
+        };
+        // A required package that doesn't fit the platform makes `npm ci`
+        // fail, so only optional ones are skipped silently.
+        if !entry.optional || requirement.is_empty() || requirement.allows(platform) {
+            return None;
+        }
+        Some(DeclaredLicense::OtherPlatform {
+            requirement,
+            lockfile_license: entry
+                .license
+                .as_ref()
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        })
+    }
+}
+
+/// An `os`, `cpu` or `libc` field: a list of strings, or one string. Anything
+/// else counts as not given, which keeps the package "not in cache".
+fn string_list(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::String(one)) => vec![one.clone()],
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -143,6 +207,15 @@ struct LockEntry {
     name: Option<String>,
     #[serde(default)]
     link: bool,
+    /// npm installs an optional package only where it fits the platform.
+    #[serde(default)]
+    optional: bool,
+    os: Option<Value>,
+    cpu: Option<Value>,
+    libc: Option<Value>,
+    /// Shown as an unverified clue for packages not installed here; never
+    /// used for a verdict.
+    license: Option<Value>,
 }
 
 /// The package name in a lockfile key: the part after the last

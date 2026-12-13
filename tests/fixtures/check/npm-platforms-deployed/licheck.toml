@@ -1,0 +1,6 @@
+[licenses]
+allow = ["MIT"]
+
+# Developed on a Mac, deployed on Linux.
+[npm]
+platforms = ["darwin-arm64", "linux-x64"]

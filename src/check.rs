@@ -58,6 +58,10 @@ pub struct Report {
     pub needs_decision: Vec<PackageResult>,
     /// The license could not be determined, e.g. not downloaded.
     pub could_not_check: Vec<PackageResult>,
+    /// npm packages built for other platforms, which npm never installs on
+    /// this one, so their licenses couldn't be read. They block a pass: they
+    /// may run where the project is deployed.
+    pub not_installed_here: Vec<PackageResult>,
     /// What to do next about packages that could not be checked, one per
     /// ecosystem. Hints never change the outcome.
     pub hints: Vec<Hint>,
@@ -65,6 +69,10 @@ pub struct Report {
     /// skipped because they use no packages.
     pub notes: Vec<ReaderNote>,
     pub passed: PassedSummary,
+    /// npm packages only for platforms that `[npm] platforms` in the policy
+    /// doesn't list. Their licenses are unknown, but they don't run where the
+    /// project does, so they don't block a pass.
+    pub not_on_your_platforms: Vec<PackageResult>,
     /// SPDX expressions found and how many packages declare each. Filled
     /// only when there is no policy, as a starting point for writing one.
     pub licenses_found: Vec<LicenseCount>,
@@ -180,9 +188,11 @@ pub fn check(
         denied: Vec::new(),
         needs_decision: Vec::new(),
         could_not_check: Vec::new(),
+        not_installed_here: Vec::new(),
         hints: Vec::new(),
         notes: Vec::new(),
         passed: PassedSummary::default(),
+        not_on_your_platforms: Vec::new(),
         licenses_found: Vec::new(),
         unused_exceptions: Vec::new(),
         disclaimer: DISCLAIMER,
@@ -252,7 +262,9 @@ pub fn check(
                 }
                 other => {
                     let entry = package_result(dep, &status, non_spdx_reason(other));
-                    if could_not_check {
+                    if matches!(status, LicenseStatus::OtherPlatform { .. }) {
+                        report.not_installed_here.push(entry);
+                    } else if could_not_check {
                         if matches!(status, LicenseStatus::NotInCache) {
                             not_cached.insert(dep.ecosystem);
                         }
@@ -293,9 +305,16 @@ pub fn check(
                     .denied
                     .push(package_result(dep, &status, Some(reason)));
             }
+            Verdict::NotUsed { reason } => {
+                report
+                    .not_on_your_platforms
+                    .push(package_result(dep, &status, Some(reason)));
+            }
             Verdict::Review { reason } => {
                 let entry = package_result(dep, &status, Some(reason));
-                if could_not_check {
+                if matches!(status, LicenseStatus::OtherPlatform { .. }) {
+                    report.not_installed_here.push(entry);
+                } else if could_not_check {
                     if matches!(status, LicenseStatus::NotInCache) {
                         not_cached.insert(dep.ecosystem);
                     }
@@ -316,6 +335,15 @@ pub fn check(
             message: download_hint(ecosystem).to_string(),
         })
         .collect();
+    if !report.not_installed_here.is_empty() {
+        let has_platforms = policy
+            .as_ref()
+            .is_some_and(|policy| policy.npm_platforms().is_some());
+        report.hints.push(Hint {
+            ecosystem: Ecosystem::Npm,
+            message: other_platform_hint(has_platforms),
+        });
+    }
     if let Some(policy) = &policy {
         report.unused_exceptions = policy.unused_exceptions(
             &read_ecosystems,
@@ -350,9 +378,28 @@ fn download_hint(ecosystem: Ecosystem) -> &'static str {
         }
         Ecosystem::Npm => {
             "Some packages aren't installed in node_modules. Run `npm ci` in the \
-             project, then check again. Optional packages for other platforms are \
-             never installed here; a pinned package exception can accept them."
+             project, then check again."
         }
+    }
+}
+
+/// What to do about npm packages for other platforms. With `[npm]
+/// platforms` in the policy, the ones left are for a listed platform.
+fn other_platform_hint(has_platforms: bool) -> String {
+    if has_platforms {
+        format!(
+            "Some packages are for a platform listed in {POLICY_FILE}, but npm installs \
+             only this platform's builds. Run the check on that platform, e.g. in CI, to \
+             read their licenses."
+        )
+    } else {
+        format!(
+            "Some optional packages are builds for other platforms, which npm never \
+             installs here, so their licenses can't be read. If the project runs only on \
+             some platforms, list them in {POLICY_FILE}, e.g. [npm] platforms = \
+             [\"linux-x64\", \"darwin-arm64\"]; packages only for other platforms then \
+             don't block a pass."
+        )
     }
 }
 
@@ -366,7 +413,10 @@ fn outcome(report: &Report, has_policy: bool) -> Outcome {
         Outcome::Incomplete
     } else if !has_policy {
         Outcome::NoPolicy
-    } else if !report.needs_decision.is_empty() || !report.could_not_check.is_empty() {
+    } else if !report.needs_decision.is_empty()
+        || !report.could_not_check.is_empty()
+        || !report.not_installed_here.is_empty()
+    {
         Outcome::NeedsReview
     } else {
         Outcome::Pass
@@ -401,6 +451,7 @@ fn describe(status: &LicenseStatus) -> (String, Vec<String>) {
         LicenseStatus::UrlOnly(_) => ("license URL only".to_string(), vec![]),
         LicenseStatus::Missing => ("none declared".to_string(), vec![]),
         LicenseStatus::NotInCache => ("unknown".to_string(), vec![]),
+        LicenseStatus::OtherPlatform { .. } => ("unknown".to_string(), vec![]),
         LicenseStatus::LocalPath => ("unknown".to_string(), vec![]),
         LicenseStatus::Unreadable(_) => ("unknown".to_string(), vec![]),
     }
@@ -486,7 +537,7 @@ impl Report {
                  an explicit allow.",
                 self.needs_decision.len(),
                 plural(self.needs_decision.len(), "package needs", "packages need"),
-                self.could_not_check.len()
+                self.could_not_check.len() + self.not_installed_here.len()
             ),
             Outcome::NoPolicy => format!(
                 "No {POLICY_FILE} found, so there are no verdicts. These are the \
@@ -518,6 +569,11 @@ impl Report {
         section(&mut out, "Denied", &self.denied);
         section(&mut out, "Needs a decision", &self.needs_decision);
         section(&mut out, "Could not check", &self.could_not_check);
+        section(
+            &mut out,
+            "Not installed on this platform",
+            &self.not_installed_here,
+        );
         for hint in &self.hints {
             let _ = writeln!(
                 out,
@@ -546,6 +602,11 @@ impl Report {
                 }
             }
         }
+        section(
+            &mut out,
+            "Not used on your platforms",
+            &self.not_on_your_platforms,
+        );
         if !self.licenses_found.is_empty() {
             let _ = writeln!(out, "\nLicenses found:");
             for count in &self.licenses_found {

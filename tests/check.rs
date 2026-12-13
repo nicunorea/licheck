@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use licheck::check::{CheckError, CheckOptions, Outcome, Report, check};
 use licheck::model::Ecosystem;
+use licheck::platform::Platform;
 use licheck::readers::EcosystemReader;
 use licheck::readers::cargo::CargoReader;
 use licheck::readers::npm::NpmReader;
@@ -18,7 +19,10 @@ fn readers() -> Vec<Box<dyn EcosystemReader>> {
     vec![
         Box::new(CargoReader::new(fixtures().join("cargo/home"))),
         Box::new(NuGetReader::new(fixtures().join("nuget/packages"))),
-        Box::new(NpmReader::new()),
+        // Pinned, so npm packages for other platforms read the same everywhere.
+        Box::new(NpmReader::for_platform(Some(
+            Platform::parse("darwin-arm64").expect("valid platform"),
+        ))),
     ]
 }
 
@@ -329,4 +333,59 @@ fn an_npm_project_is_checked_with_its_own_hint() {
         text.contains("npm fx-not-installed 1.0.0  unknown"),
         "{text}"
     );
+}
+
+// --- npm packages for other platforms ----------------------------------------
+
+#[test]
+fn without_npm_platforms_other_platform_builds_block_a_pass() {
+    let report = report("npm-platforms-unset");
+    assert_eq!(report.outcome, Outcome::NeedsReview);
+    assert_eq!(report.passed.count, 1);
+    assert_eq!(
+        names(&report.not_installed_here),
+        ["fx-tool-linux-x64", "fx-tool-win32-x64"]
+    );
+    let reason = report.not_installed_here[0].reason.as_deref().unwrap_or("");
+    assert!(reason.contains("for linux-x64"), "{reason}");
+    assert!(
+        reason.contains("the lockfile says MIT, not verified"),
+        "{reason}"
+    );
+    // Its own hint, not "run npm ci", which can't install them.
+    assert_eq!(report.hints.len(), 1);
+    assert!(report.hints[0].message.contains("[npm] platforms"));
+    assert!(!report.hints[0].message.contains("npm ci"));
+    let text = report.to_text();
+    assert!(
+        text.contains("Not installed on this platform (2):"),
+        "{text}"
+    );
+    assert!(text.contains("2 could not be checked"), "{text}");
+}
+
+#[test]
+fn builds_only_for_unlisted_platforms_do_not_block_a_pass() {
+    let report = report("npm-platforms-mine");
+    assert_eq!(report.outcome, Outcome::Pass);
+    assert!(report.not_installed_here.is_empty());
+    assert!(report.hints.is_empty(), "{:?}", report.hints);
+    assert_eq!(
+        names(&report.not_on_your_platforms),
+        ["fx-tool-linux-x64", "fx-tool-win32-x64"]
+    );
+    let text = report.to_text();
+    assert!(text.contains("Not used on your platforms (2):"), "{text}");
+}
+
+#[test]
+fn a_build_for_a_listed_platform_still_needs_checking_there() {
+    let report = report("npm-platforms-deployed");
+    assert_eq!(report.outcome, Outcome::NeedsReview);
+    assert_eq!(names(&report.not_installed_here), ["fx-tool-linux-x64"]);
+    assert_eq!(names(&report.not_on_your_platforms), ["fx-tool-win32-x64"]);
+    let reason = report.not_installed_here[0].reason.as_deref().unwrap_or("");
+    assert!(reason.contains("licheck.toml lists linux-x64"), "{reason}");
+    assert_eq!(report.hints.len(), 1);
+    assert!(report.hints[0].message.contains("e.g. in CI"));
 }
