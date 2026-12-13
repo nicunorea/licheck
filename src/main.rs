@@ -4,6 +4,7 @@
 //! returns the report as a text summary and as structured data.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use licheck::check::{CheckOptions, Report, check};
 use licheck::readers::EcosystemReader;
@@ -13,12 +14,47 @@ use licheck::readers::nuget::NuGetReader;
 use rmcp::{
     ErrorData, ServerHandler, ServiceExt,
     handler::server::{common::schema_for_output, router::tool::ToolRouter, wrapper::Parameters},
-    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
+    model::{
+        CallToolResult, ContentBlock, Implementation, JsonObject, ServerCapabilities, ServerConfig,
+    },
     tool, tool_handler, tool_router,
     transport::stdio,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde_json::Value;
+
+/// The report's output schema. Its descriptions come from doc comments,
+/// which are wrapped at 80 columns; clients show those line breaks as they
+/// are, so each description is joined into one line per paragraph.
+fn report_schema() -> Arc<JsonObject> {
+    let mut schema = (*schema_for_output::<Report>()).clone();
+    schema.values_mut().for_each(join_description_lines);
+    Arc::new(schema)
+}
+
+/// Joins the lines of every `description` string in a schema, keeping
+/// blank lines between paragraphs.
+fn join_description_lines(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                match child {
+                    Value::String(text) if key == "description" => {
+                        *text = text
+                            .split("\n\n")
+                            .map(|paragraph| paragraph.split('\n').collect::<Vec<_>>().join(" "))
+                            .collect::<Vec<_>>()
+                            .join("\n\n");
+                    }
+                    _ => join_description_lines(child),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(join_description_lines),
+        _ => {}
+    }
+}
 
 /// The input the `check_licenses` tool accepts.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -59,7 +95,7 @@ impl Licheck {
                        and the local package caches, and never uses the network. \
                        Supports Cargo, NuGet and npm. Give an absolute folder path. The \
                        result is license information, not legal advice.",
-        output_schema = schema_for_output::<Report>(),
+        output_schema = report_schema(),
         annotations(
             title = "Check dependency licenses",
             read_only_hint = true,

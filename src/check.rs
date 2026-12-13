@@ -133,6 +133,9 @@ pub struct PassedSummary {
     pub packages: Option<Vec<PackageResult>>,
 }
 
+/// How many packages declare one license. Alternatives joined only by OR
+/// count as one license in any order ("MIT OR Apache-2.0" and "Apache-2.0
+/// OR MIT"), shown in the spelling most of them use.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct LicenseCount {
     pub license: String,
@@ -384,11 +387,26 @@ fn note_text(note: &Note) -> String {
     }
 }
 
-/// Counts sorted by most packages first, then by license.
+/// Counts per license, sorted by most packages first, then by license.
+/// Spellings that differ only in the order of OR alternatives are added
+/// together under the spelling with the most packages (on a tie, the first
+/// alphabetically).
 fn counts(map: BTreeMap<String, usize>) -> Vec<LicenseCount> {
-    let mut list: Vec<LicenseCount> = map
-        .into_iter()
-        .map(|(license, packages)| LicenseCount { license, packages })
+    // Grouping key -> (total, spelling shown, packages with that spelling).
+    let mut groups: BTreeMap<String, (usize, String, usize)> = BTreeMap::new();
+    for (license, packages) in map {
+        let group = groups
+            .entry(or_order_key(&license))
+            .or_insert_with(|| (0, license.clone(), 0));
+        group.0 += packages;
+        if packages > group.2 {
+            group.1 = license;
+            group.2 = packages;
+        }
+    }
+    let mut list: Vec<LicenseCount> = groups
+        .into_values()
+        .map(|(packages, license, _)| LicenseCount { license, packages })
         .collect();
     list.sort_by(|a, b| {
         b.packages
@@ -396,6 +414,18 @@ fn counts(map: BTreeMap<String, usize>) -> Vec<LicenseCount> {
             .then_with(|| a.license.cmp(&b.license))
     });
     list
+}
+
+/// The same key for expressions that differ only in the order of their OR
+/// alternatives. Anything with AND or parentheses is kept as written:
+/// reordering there is easy to get wrong, and a separate line is harmless.
+fn or_order_key(expression: &str) -> String {
+    if expression.contains(['(', ')']) || expression.contains(" AND ") {
+        return expression.to_string();
+    }
+    let mut alternatives: Vec<&str> = expression.split(" OR ").map(str::trim).collect();
+    alternatives.sort_unstable();
+    alternatives.join(" OR ")
 }
 
 impl Report {
@@ -572,5 +602,70 @@ fn outcome_text(outcome: Outcome) -> &'static str {
         Outcome::Incomplete => "INCOMPLETE",
         Outcome::NeedsReview => "NEEDS REVIEW",
         Outcome::NoPolicy => "NO POLICY",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn count_list(entries: &[(&str, usize)]) -> Vec<(String, usize)> {
+        let map = entries
+            .iter()
+            .map(|(license, packages)| (license.to_string(), *packages))
+            .collect();
+        counts(map)
+            .into_iter()
+            .map(|count| (count.license, count.packages))
+            .collect()
+    }
+
+    #[test]
+    fn or_alternatives_in_another_order_count_together() {
+        assert_eq!(
+            count_list(&[
+                ("MIT OR Apache-2.0", 60),
+                ("Apache-2.0 OR MIT", 8),
+                ("MIT", 17)
+            ]),
+            [
+                ("MIT OR Apache-2.0".to_string(), 68),
+                ("MIT".to_string(), 17)
+            ]
+        );
+        // WITH stays part of its alternative.
+        assert_eq!(
+            count_list(&[
+                ("Apache-2.0 WITH LLVM-exception OR MIT", 1),
+                ("MIT OR Apache-2.0 WITH LLVM-exception", 2),
+            ]),
+            [("MIT OR Apache-2.0 WITH LLVM-exception".to_string(), 3)]
+        );
+    }
+
+    #[test]
+    fn and_and_parentheses_are_never_regrouped() {
+        assert_eq!(
+            count_list(&[
+                ("(MIT OR Apache-2.0) AND Unicode-3.0", 2),
+                ("Unicode-3.0 AND (Apache-2.0 OR MIT)", 1),
+                ("MIT AND Zlib", 1),
+                ("Zlib AND MIT", 1),
+            ]),
+            [
+                ("(MIT OR Apache-2.0) AND Unicode-3.0".to_string(), 2),
+                ("MIT AND Zlib".to_string(), 1),
+                ("Unicode-3.0 AND (Apache-2.0 OR MIT)".to_string(), 1),
+                ("Zlib AND MIT".to_string(), 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn on_a_tie_the_first_spelling_alphabetically_is_shown() {
+        assert_eq!(
+            count_list(&[("MIT OR Apache-2.0", 3), ("Apache-2.0 OR MIT", 3)]),
+            [("Apache-2.0 OR MIT".to_string(), 6)]
+        );
     }
 }

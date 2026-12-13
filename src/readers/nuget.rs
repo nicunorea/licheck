@@ -6,10 +6,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 
 use crate::model::{DeclaredLicense, Ecosystem, RawDependency};
-use crate::readers::{EcosystemReader, ReadError, read_limited, relative_inside};
+use crate::readers::{
+    EcosystemReader, ReadError, parse_error, read_json, read_limited, relative_inside,
+};
 
 /// Real `.nuspec` files are a few KB. Larger ones are not read.
 const MAX_NUSPEC_BYTES: u64 = 1024 * 1024;
@@ -540,22 +541,6 @@ fn normalize_version(version: &str) -> String {
         normalized.push_str(prerelease);
     }
     normalized
-}
-
-/// Reads a JSON file into `T`, turning failures into `ReadError`.
-fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, ReadError> {
-    let text = fs::read_to_string(path).map_err(|source| ReadError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    serde_json::from_str(&text).map_err(|error| parse_error(path, error.to_string()))
-}
-
-fn parse_error(path: &Path, message: String) -> ReadError {
-    ReadError::Parse {
-        path: path.to_path_buf(),
-        message,
-    }
 }
 
 #[cfg(test)]

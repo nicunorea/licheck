@@ -115,6 +115,40 @@ fn only_check_licenses_is_offered_and_it_is_read_only() {
 }
 
 #[test]
+fn schema_descriptions_have_no_wrapped_lines() {
+    let mut server = Server::start();
+    let tools = server.request("tools/list", json!({}));
+    let mut descriptions = Vec::new();
+    collect_descriptions(&tools["tools"][0], &mut descriptions);
+    assert!(descriptions.len() > 20, "{descriptions:?}");
+    for description in descriptions {
+        // A blank line between paragraphs is fine; a single line break is
+        // a doc comment's wrapping.
+        assert!(
+            !description.replace("\n\n", "").contains('\n'),
+            "{description:?}"
+        );
+    }
+}
+
+fn collect_descriptions<'a>(value: &'a Value, found: &mut Vec<&'a str>) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                match child {
+                    Value::String(text) if key == "description" => found.push(text),
+                    _ => collect_descriptions(child, found),
+                }
+            }
+        }
+        Value::Array(items) => items
+            .iter()
+            .for_each(|item| collect_descriptions(item, found)),
+        _ => {}
+    }
+}
+
+#[test]
 fn a_check_returns_text_and_structured_report() {
     let mut server = Server::start();
     let path = fixtures().join("check/review");

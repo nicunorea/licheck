@@ -8,14 +8,15 @@
 //! to it could go unnoticed.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Component, Path};
 
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::model::{DeclaredLicense, Ecosystem, RawDependency};
-use crate::readers::{EcosystemReader, ReadError, read_limited, relative_inside};
+use crate::readers::{
+    EcosystemReader, ReadError, parse_error, read_json, read_limited, relative_inside,
+};
 
 /// An installed `package.json` far larger than this is not a manifest.
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
@@ -255,21 +256,6 @@ fn license_text(text: &str, package_dir: &Path) -> DeclaredLicense {
         };
     }
     DeclaredLicense::Expression(text.to_string())
-}
-
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, ReadError> {
-    let text = fs::read_to_string(path).map_err(|source| ReadError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    serde_json::from_str(&text).map_err(|error| parse_error(path, error.to_string()))
-}
-
-fn parse_error(path: &Path, message: String) -> ReadError {
-    ReadError::Parse {
-        path: path.to_path_buf(),
-        message,
-    }
 }
 
 #[cfg(test)]

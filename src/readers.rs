@@ -91,6 +91,23 @@ pub(crate) fn relative_inside(value: &str) -> Option<PathBuf> {
     inside.then(|| path.to_path_buf())
 }
 
+/// Reads a JSON file into `T`, turning failures into `ReadError`.
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, ReadError> {
+    let text = fs::read_to_string(path).map_err(|source| ReadError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    serde_json::from_str(&text).map_err(|error| parse_error(path, error.to_string()))
+}
+
+/// A `ReadError::Parse` for `path`.
+pub(crate) fn parse_error(path: &Path, message: String) -> ReadError {
+    ReadError::Parse {
+        path: path.to_path_buf(),
+        message,
+    }
+}
+
 /// Where a package cache lives: the environment variable `variable` if it is
 /// set (its value is `value`), otherwise the `default` folders under `home`.
 /// An empty value counts as not set.
@@ -112,6 +129,15 @@ pub(crate) fn cache_root(
             let path = PathBuf::from(value);
             if path.is_absolute() {
                 Ok(path)
+            } else if cfg!(windows) && path.has_root() {
+                // "\opt\cargo" or "/opt/cargo": rooted, but on whichever
+                // drive is current. Calling it relative would puzzle a
+                // Windows user, so say what is missing.
+                Err(format!(
+                    "{variable} has no drive letter ({}); set it to an absolute path \
+                     that starts with one, such as C:\\",
+                    path.display()
+                ))
             } else {
                 Err(format!(
                     "{variable} is a relative path ({}); set it to an absolute path",
@@ -155,12 +181,15 @@ mod tests {
     }
 
     /// On Windows, "/opt/cargo" has no drive letter, so it depends on the
-    /// current drive: it is relative, and rejected like any relative path.
+    /// current drive. It is rejected, and the message says what is missing.
     #[cfg(windows)]
     #[test]
-    fn a_path_without_a_drive_is_relative_on_windows() {
-        let error = root(Some("/opt/cargo"), Some(r"C:\Users\me")).expect_err("no drive");
-        assert!(error.contains("CARGO_HOME is a relative path"), "{error}");
+    fn a_path_without_a_drive_is_rejected_on_windows() {
+        for no_drive in ["/opt/cargo", r"\opt\cargo"] {
+            let error = root(Some(no_drive), Some(r"C:\Users\me")).expect_err(no_drive);
+            assert!(error.contains("CARGO_HOME has no drive letter"), "{error}");
+            assert!(error.contains(no_drive), "{error}");
+        }
     }
 
     #[test]
