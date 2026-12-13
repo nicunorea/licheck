@@ -9,9 +9,12 @@ no Node or Python runtime.
 
 ## Status
 
-Early, but usable: the MCP server has one tool, `check_licenses`, that checks
-a Cargo, NuGet, npm, pnpm or Yarn project against your team's policy. See
-[Use it](#use-it).
+Version 0.2. The MCP server has one tool, `check_licenses`, that checks a
+Cargo, NuGet, npm, pnpm or Yarn project against your team's policy (see
+[Use it](#use-it)). Until 1.0, a minor version may change the `licheck.toml`
+format or the report's structured output; the changelog says how. What
+licheck can't read yet, such as Yarn Plug'n'Play, it reports instead of
+skipping.
 
 A check has these parts. Three **readers** each read a project's exact
 dependency list and the local package cache, and report what each dependency

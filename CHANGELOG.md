@@ -6,7 +6,11 @@ What changed in each licheck release. The format follows
 change the `licheck.toml` format or the report's structured output, and the
 notes will say how.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-13
+
+Reads pnpm and Yarn projects, and the release archives now include the
+licenses of the crates built into licheck. The `licheck.toml` format and the
+report's structured output are unchanged.
 
 ### Added
 
@@ -78,4 +82,5 @@ Binaries for Windows x64, macOS (Apple silicon and Intel) and Linux x64
   warning.
 - licheck reports license information. It is not legal advice.
 
+[0.2.0]: https://github.com/nicunorea/licheck/releases/tag/v0.2.0
 [0.1.0]: https://github.com/nicunorea/licheck/releases/tag/v0.1.0

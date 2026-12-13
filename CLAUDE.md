@@ -33,7 +33,8 @@ creates a draft GitHub Release. Like CI, it runs only when started by hand:
 never push a tag or run it (`gh workflow run release.yml`) without asking.
 Before a release: CI green on all platforms on that commit (CI also checks
 THIRD-PARTY-LICENSES.txt is up to date), a CHANGELOG.md section for the
-version, and the version in Cargo.toml matching the tag. The
+version, the version in Cargo.toml matching the tag, and the version in
+README.md's Status section. The
 user reviews the draft and publishes it; never publish it for them.
 
 ## Architecture
