@@ -64,7 +64,7 @@ pub struct CheckRequest {
     #[schemars(
         description = "Absolute path of the project folder: a Cargo project or \
                        workspace, a folder with a .NET solution or project file, or an \
-                       npm project with package-lock.json."
+                       npm or pnpm project with package-lock.json or pnpm-lock.yaml."
     )]
     pub path: String,
     /// Also list every passed package, not only counts per license.
