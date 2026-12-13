@@ -30,8 +30,18 @@ pub struct CheckOptions {
 /// Why no report could be made at all.
 #[derive(Debug, thiserror::Error)]
 pub enum CheckError {
-    #[error("no supported project found in {} (looked for Cargo, NuGet and npm projects)", .path.display())]
-    NoSupportedProject { path: PathBuf },
+    /// `found_below` names projects in subfolders, so the user can check one
+    /// of those instead. licheck never picks one itself: it could be a
+    /// sample or a test fixture.
+    #[error(
+        "no supported project found in {} (looked for Cargo, NuGet and npm projects){}",
+        .path.display(),
+        below_text(.found_below)
+    )]
+    NoSupportedProject {
+        path: PathBuf,
+        found_below: Vec<ProjectBelow>,
+    },
     /// An invalid policy file stops the check: falling back to "no policy"
     /// would hide that the team's policy is broken.
     #[error(transparent)]
@@ -160,6 +170,103 @@ pub struct LicenseCount {
     pub packages: usize,
 }
 
+/// A project in a subfolder of a folder that has none itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectBelow {
+    /// Relative to the checked folder.
+    pub path: PathBuf,
+    pub ecosystems: Vec<Ecosystem>,
+}
+
+/// How many folder levels below the checked folder are searched for
+/// projects to suggest. A .NET solution in `src/managed/` is two.
+const SEARCH_DEPTH: usize = 3;
+
+/// The search stops after this many projects, and the message names the
+/// first `NAMED_PROJECTS`.
+const MAX_FOUND: usize = 20;
+const NAMED_PROJECTS: usize = 5;
+
+/// The suggestion part of the "no supported project" message.
+fn below_text(found: &[ProjectBelow]) -> String {
+    if found.is_empty() {
+        return String::new();
+    }
+    let named: Vec<String> = found
+        .iter()
+        .take(NAMED_PROJECTS)
+        .map(|project| {
+            let ecosystems: Vec<&str> = project
+                .ecosystems
+                .iter()
+                .map(|ecosystem| ecosystem_name(*ecosystem))
+                .collect();
+            format!("{} ({})", project.path.display(), ecosystems.join(", "))
+        })
+        .collect();
+    let more = match found.len().saturating_sub(NAMED_PROJECTS) {
+        0 => String::new(),
+        n if found.len() >= MAX_FOUND => format!(", and {n} or more others"),
+        n => format!(", and {n} more"),
+    };
+    format!(
+        ". Found below it: {}{more}. Check one of those folders instead, giving its \
+         absolute path.",
+        named.join(", ")
+    )
+}
+
+/// Projects in subfolders of `root`, up to `SEARCH_DEPTH` levels down, by
+/// each reader's own `detect`. Hidden folders, symbolic links and build or
+/// package folders are skipped, and so are the subfolders of a project
+/// found. Sorted by path, so the message is the same every time.
+fn projects_below(root: &Path, readers: &[&dyn EcosystemReader]) -> Vec<ProjectBelow> {
+    let mut found = Vec::new();
+    let mut level = vec![root.to_path_buf()];
+    for _ in 0..SEARCH_DEPTH {
+        let mut next = Vec::new();
+        for dir in &level {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            let mut subdirs: Vec<PathBuf> = entries
+                .flatten()
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .filter(|entry| {
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    !name.starts_with('.')
+                        && !["node_modules", "bin", "obj", "target"].contains(&name.as_ref())
+                })
+                .map(|entry| entry.path())
+                .collect();
+            subdirs.sort();
+            for subdir in subdirs {
+                let ecosystems: Vec<Ecosystem> = readers
+                    .iter()
+                    .filter(|reader| reader.detect(&subdir))
+                    .map(|reader| reader.ecosystem())
+                    .collect();
+                if ecosystems.is_empty() {
+                    next.push(subdir);
+                    continue;
+                }
+                found.push(ProjectBelow {
+                    path: subdir.strip_prefix(root).unwrap_or(&subdir).to_path_buf(),
+                    ecosystems,
+                });
+                if found.len() >= MAX_FOUND {
+                    found.sort_by(|a, b| a.path.cmp(&b.path));
+                    return found;
+                }
+            }
+        }
+        level = next;
+    }
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    found
+}
+
 /// Checks the project in `project` with every reader that recognizes it.
 pub fn check(
     project: &Path,
@@ -172,8 +279,10 @@ pub fn check(
         .filter(|reader| reader.detect(project))
         .collect();
     if detected.is_empty() {
+        let all: Vec<&dyn EcosystemReader> = readers.iter().map(|reader| reader.as_ref()).collect();
         return Err(CheckError::NoSupportedProject {
             path: project.to_path_buf(),
+            found_below: projects_below(project, &all),
         });
     }
     let policy = Policy::load(project)?;

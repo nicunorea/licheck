@@ -147,10 +147,65 @@ fn an_invalid_policy_stops_the_check() {
 
 #[test]
 fn a_folder_with_no_project_is_an_error() {
-    assert!(matches!(
-        run("unsupported", CheckOptions::default()),
-        Err(CheckError::NoSupportedProject { .. })
-    ));
+    match run("unsupported", CheckOptions::default()) {
+        Err(error @ CheckError::NoSupportedProject { .. }) => {
+            let message = error.to_string();
+            assert!(
+                message.ends_with("(looked for Cargo, NuGet and npm projects)"),
+                "{message}"
+            );
+        }
+        other => panic!("expected NoSupportedProject, got {other:?}"),
+    }
+}
+
+#[test]
+fn projects_in_subfolders_are_suggested_never_checked() {
+    // Found: src/managed (a solution) and tools/site (package.json). Not
+    // found: node_modules and .hidden are skipped, a/b/c/deep is four levels
+    // down, and src/managed/sub is inside a project already found.
+    match run("nested", CheckOptions::default()) {
+        Err(error @ CheckError::NoSupportedProject { .. }) => {
+            let CheckError::NoSupportedProject { found_below, .. } = &error else {
+                unreachable!()
+            };
+            let found: Vec<(PathBuf, Vec<Ecosystem>)> = found_below
+                .iter()
+                .map(|project| (project.path.clone(), project.ecosystems.clone()))
+                .collect();
+            let managed = PathBuf::from("src").join("managed");
+            let site = PathBuf::from("tools").join("site");
+            assert_eq!(
+                found,
+                [
+                    (managed.clone(), vec![Ecosystem::NuGet]),
+                    (site.clone(), vec![Ecosystem::Npm]),
+                ]
+            );
+            let message = error.to_string();
+            assert!(
+                message.contains(&format!(
+                    "Found below it: {} (nuget), {} (npm). Check one of those folders",
+                    managed.display(),
+                    site.display()
+                )),
+                "{message}"
+            );
+        }
+        other => panic!("expected NoSupportedProject, got {other:?}"),
+    }
+}
+
+#[test]
+fn at_most_five_suggestions_are_named() {
+    match run("many", CheckOptions::default()) {
+        Err(error @ CheckError::NoSupportedProject { .. }) => {
+            let message = error.to_string();
+            assert!(message.contains("p5 (npm), and 2 more."), "{message}");
+            assert!(!message.contains("p6"), "{message}");
+        }
+        other => panic!("expected NoSupportedProject, got {other:?}"),
+    }
 }
 
 #[test]

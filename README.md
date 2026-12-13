@@ -22,6 +22,8 @@ declares about its license:
 - a license URL only (older NuGet packages)
 - missing: no license information
 - not in cache: locked, but never downloaded
+- not installed on this platform: an optional npm package built for other
+  platforms
 - local path, not checked: a path dependency outside the workspace (Cargo)
 - unreadable, with the reason (e.g. a corrupt manifest, or two cached copies
   that disagree)
@@ -30,17 +32,22 @@ declares about its license:
 dependencies (crates.io and private registries) and git dependencies. The
 workspace's own packages are left out.
 
-**NuGet:** point it at a solution or project folder. For each project it reads
+**NuGet:** point it at a solution or project folder. It reads every project
+file below that folder, each on its own. For each project it reads
 `packages.lock.json`, or else `project.assets.json` from the last
 `dotnet restore` (in `obj/`, or in `artifacts/obj/<project>/` when the repo
 uses `UseArtifactsOutput`), and looks packages up in the NuGet packages folder.
 Every target framework and runtime is included, and the solution's own
 projects are left out. Legacy .NET Framework projects with a `packages.config`
 are read from that file, which already lists every package at an exact
-version; their licenses come from the same NuGet packages folder. This part
-is tested with fixtures only: `packages.config` projects can't be restored on
-macOS or Linux, and a package that is only in the solution's `packages/`
-folder shows as not in cache.
+version; their licenses come from the same NuGet packages folder. An
+old-style project with no `packages.config` and no sign of NuGet packages (no
+`PackageReference`, no `HintPath` into a `packages` folder, nothing in a
+`Directory.Build.props` or `.targets`) uses none, so it is skipped and named
+in a note. A project that can't be read is reported, and the other projects
+are still checked. This was tried on a real legacy solution; what a Windows
+`packages.config` restore leaves on disk is not verified yet, and a package
+that is only in the solution's `packages/` folder shows as not in cache.
 
 **npm:** reads `package-lock.json` (or `npm-shrinkwrap.json`, lockfile version
 2 or 3) and the installed packages in the project's `node_modules`, so run
@@ -74,14 +81,17 @@ review. See [Policy file](#policy-file) for the format.
 policy, and gives one result whose top line is pass only when every package
 was checked and passed. Otherwise it names the most serious problem: denied,
 then incomplete (part of the project couldn't be read, e.g. a .NET project
-that was never restored), then needs review. Packages are grouped by what to
-do next: denied, needs a decision, or could not check. Exceptions in
-`licheck.toml` that no longer match any package are listed, so they can be
-cleaned up after upgrades. The result comes as a short text summary and as
-structured data. Without a policy file, it lists the licenses your
-dependencies declare, as a starting point for writing one.
+that was never restored; the rest is still reported), then needs review.
+Packages are grouped by what to do next: denied, needs a decision, could not
+check, or not installed on this platform. npm packages only for platforms the
+project doesn't run on are listed apart and don't block a pass. Notes say
+what was skipped and why, e.g. .NET projects that use no packages.
+Exceptions in `licheck.toml` that no longer match any package are listed, so
+they can be cleaned up after upgrades. The result comes as a short text
+summary and as structured data. Without a policy file, it lists the licenses
+your dependencies declare, as a starting point for writing one.
 
-Next: yarn and pnpm lockfiles.
+Next: pnpm and Yarn lockfiles.
 
 A guiding rule: an unknown or guessed license is never passed silently. When
 licheck can't tell, it says so.
@@ -110,7 +120,10 @@ Then ask, for example, "check the licenses of /path/to/my/project". The tool,
 `check_licenses`, takes:
 
 - `path`: the project folder's absolute path. A relative path, or one that
-  isn't a folder, is an error.
+  isn't a folder, is an error. If the folder has no project of its own but
+  its subfolders do (e.g. a .NET solution in `src/`), the error names up to
+  five of them, so you can check the right one; licheck never picks one for
+  you.
 - `list_passed` (optional): list every passed package instead of counts per
   license.
 
@@ -130,8 +143,7 @@ them: `cargo fetch --locked` downloads crates for every platform (Cargo
 skips the ones your machine doesn't need), `dotnet restore` fills the
 NuGet packages folder (for `packages.config` projects, `nuget restore` or
 `msbuild -t:restore -p:RestorePackagesConfig=true`), and `npm ci` fills
-`node_modules`. licheck itself
-never downloads anything.
+`node_modules`. licheck itself never downloads anything.
 
 After rebuilding licheck, restart the client so it starts the new binary. A
 conversation that was already open may keep the old tool description; start
