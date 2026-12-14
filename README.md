@@ -1,6 +1,9 @@
 # licheck
 
-An MCP server that checks the licenses of your project's dependencies, offline.
+**Can you ship it?** licheck checks your dependencies' licenses against your
+team's policy, offline.
+
+It's an MCP server, so your AI assistant can run the check for you.
 
 licheck reads license data from the package caches already on your machine
 (`~/.cargo/registry`, `~/.nuget/packages`, a project's `node_modules`), so
